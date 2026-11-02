@@ -19,6 +19,10 @@ artifact-tags:
   # Some artifacts (e.g. emit-c and emit-c-as-single-file) contain the same
   # data, ideally only one should be picked with the "main" representation
   - searchable
+  # Artifacts that represent exportable data from the project
+  # These are not meant to be visualized by the user but rather given to the
+  # user to accomplish other tasks
+  - exportable
 
 containers:
   - name: binaries-container
@@ -749,7 +753,7 @@ branches:
               This is an archive containing the decompiled C code and all the
               required headers to parse by an external tool (e.g. GCC).
             container: recompilable-archive
-            tags: [user]
+            tags: [user, exportable]
             filename: recompilable_archive.tar.gz
 
   hexdump:
@@ -822,7 +826,7 @@ branches:
               Specifically, it's an ELF executable for Linux x86-64 containing the
               `root` function plus the required runtime.
             container: translated
-            tags: [automation]
+            tags: [automation, exportable]
             filename: translated-binary
 
   recompile-isolated:
