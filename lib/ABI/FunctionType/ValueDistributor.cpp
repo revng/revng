@@ -57,7 +57,7 @@ ValueDistributor::distribute(uint64_t Size,
   //
   // For example:
   // ```cpp
-  // // compiled for arm-32
+  // // compiled for 32-bit arm
   // void test(uint32_t r0, uint32_t r1, uint32_t r2,
   //           uint64_t tested_argument);
   // ```
@@ -69,7 +69,7 @@ ValueDistributor::distribute(uint64_t Size,
   //
   // Specifically, if there are more arguments after that, like
   // ```cpp
-  // // compiled for arm-32
+  // // compiled for 32-bit arm
   // void test(uint32_t r0, uint32_t r1, uint32_t r2,
   //           uint64_t tested_argument,
   //           uint32_t next_argument);
