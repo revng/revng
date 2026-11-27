@@ -741,9 +741,12 @@ branches:
         containers: [recompilable-archive]
         artifacts:
           - name: emit-recompilable-archive
+            description: >-
+              This is an archive containing the decompiled C code and all the
+              required headers to parse by an external tool (e.g. GCC).
             container: recompilable-archive
             tags: [user]
-            filename: recompilable_archive.tar
+            filename: recompilable_archive.tar.gz
 
   hexdump:
     from: isolate
