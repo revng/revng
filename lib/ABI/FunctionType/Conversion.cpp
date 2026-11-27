@@ -725,31 +725,44 @@ TCC::tryConvertingReturnValue(RFTReturnValues Registers) {
   auto Ordered = ABI.sortReturnValues(std::move(Deduced));
 
   if (Ordered.size() == 1) {
+    // Only one register is used.
     model::Register::Values Register = *Ordered.begin();
     if (auto Iter = Registers.find(Register); Iter != Registers.end()) {
+      model::UpcastableType Result = model::copyType(*Iter->Type());
+
       // Before triggering the strategy logic, attempt to refine the type
       // (a 64-bit generic in zmm0 is to be treated as `double`).
-      if (llvm::is_contained(ABI.FloatReturnValueRegisters(), Register)) {
-        if (auto R = promoteGenericToFloat(*Iter->Type())) {
-          if (not canRepresentReturnValue(ABI, **R)) {
-            revng_log(Log,
-                      "FAIL: the return value in `"
-                        << model::Register::getRegisterName(Register)
-                        << "` cannot be represented under `"
-                        << model::ABI::getName(ABI.ABI())
-                        << "`, whose floating point strategy is `Ignored`.");
-            return std::nullopt;
-          }
+      if (llvm::is_contained(ABI.FloatReturnValueRegisters(), Register))
+        if (auto Refined = promoteGenericToFloat(*Result))
+          Result = std::move(*Refined);
 
-          return R;
-        }
+      if (not canRepresentReturnValue(ABI, *Result)) {
+        revng_log(Log,
+                  "FAIL: the return value in `"
+                    << model::Register::getRegisterName(Register)
+                    << "` cannot be represented under `"
+                    << model::ABI::getName(ABI.ABI())
+                    << "`, whose floating point strategy is `Ignored`.");
+        return std::nullopt;
       }
 
-      // Only one register is used, just return its type.
-      return model::copyType(*Iter->Type());
+      return Result;
+
     } else {
-      // One register is used but its type cannot be obtained.
-      // Create a register sized return type instead.
+      // One register without a set type - make the type up.
+
+      // But first, make sure ignored strategy does not interfere.
+      if (not canRepresentReturnValue(ABI,
+                                      *model::PrimitiveType::make(Register))) {
+        revng_log(Log,
+                  "FAIL: the return value in `"
+                    << model::Register::getRegisterName(Register)
+                    << "` cannot be represented under `"
+                    << model::ABI::getName(ABI.ABI())
+                    << "`, whose floating point strategy is `Ignored`.");
+        return std::nullopt;
+      }
+
       return model::PrimitiveType::make(*Ordered.begin());
     }
   } else {
