@@ -286,8 +286,8 @@ BOOST_AUTO_TEST_CASE(NonCanonicalLoopTest) {
   revng_check(Loops[0][4] == NCLG.LoopLatch);
   revng_check(Loops[0][5] == NCLG.LoopHeader);
 
-  revng_check(Loops[1][0] == NCLG.LoopSuccessor);
-  revng_check(Loops[1][1] == NCLG.LoopLatch);
+  revng_check(Loops[1][0] == NCLG.LoopLatch);
+  revng_check(Loops[1][1] == NCLG.LoopSuccessor);
   revng_check(Loops[1][2] == NCLG.SecondLoopSuccessor);
   revng_check(Loops[1][3] == NCLG.SecondLoopLatch);
   revng_check(Loops[1][4] == NCLG.SecondLoopHeader);
