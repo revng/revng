@@ -5,6 +5,7 @@
 //
 
 #include <map>
+#include <utility>
 
 #include "llvm/ADT/SmallSet.h"
 
@@ -22,6 +23,33 @@ class DominatorTree;
 
 class DataFlowGraph;
 
+/// For each instruction tracked by AVI, the instructions whose constraints are
+/// considered for it: the instruction itself and, if ZeroExtendConstraints is
+/// set, its truncations and their zero extensions.
+///
+/// Collecting them visits all the users of the instruction, and in a large
+/// function some instructions have a number of users proportional to the size
+/// of the function. Since the same instructions are tracked by many AVI runs on
+/// the same function, they are collected the first time they are needed and
+/// shared among all the runs using this object.
+///
+/// The results stay valid as long as no truncation or zero extension is added
+/// to or removed from the users of an instruction already requested.
+class ConstraintCandidatesCache {
+public:
+  using CandidatesSet = llvm::SmallSet<llvm::Instruction *, 4>;
+
+private:
+  using Key = std::pair<llvm::Instruction *, bool>;
+
+private:
+  std::map<Key, CandidatesSet> Cache;
+
+public:
+  /// \return the candidates for \p I, valid as long as this object
+  const CandidatesSet &get(llvm::Instruction *I, bool ZeroExtendConstraints);
+};
+
 class AdvancedValueInfoMFI {
 public:
   using LatticeElement = std::map<llvm::Instruction *, ConstantRangeSet>;
@@ -32,10 +60,7 @@ public:
   using ExtraStateType = mfp::NoExtraState;
 
 private:
-  /// The instructions whose constraints are considered for a tracked
-  /// instruction: the instruction itself and, if ZeroExtendConstraints is set,
-  /// its truncations and their zero extensions
-  using CandidatesSet = llvm::SmallSet<llvm::Instruction *, 4>;
+  using CandidatesSet = ConstraintCandidatesCache::CandidatesSet;
 
 private:
   llvm::LazyValueInfo &LVI;
@@ -45,11 +70,10 @@ private:
   llvm::SmallPtrSetImpl<llvm::Instruction *> &Instructions;
   bool ZeroExtendConstraints = false;
 
-  /// The candidates of each instruction in Instructions. They do not depend on
-  /// the node the transfer function is applied to, and collecting them visits
-  /// all the users of the instruction, which can be a lot of them in a large
-  /// function, so they are collected once, in the constructor.
-  std::map<llvm::Instruction *, CandidatesSet> Candidates;
+  /// The candidates of each instruction in Instructions, taken from a
+  /// ConstraintCandidatesCache in the constructor, since they do not depend on
+  /// the node the transfer function is applied to
+  std::map<llvm::Instruction *, const CandidatesSet *> Candidates;
 
 public:
   AdvancedValueInfoMFI(llvm::LazyValueInfo &LVI,
@@ -57,6 +81,7 @@ public:
                        const llvm::DominatorTree &DT,
                        llvm::Instruction *Context,
                        InstructionsSet &Instructions,
+                       ConstraintCandidatesCache &CandidatesCache,
                        bool ZeroExtendConstraints);
 
 public:
@@ -88,6 +113,7 @@ runAVI(const DataFlowGraph &DFG,
        const llvm::DominatorTree &DT,
        llvm::LazyValueInfo &LVI,
        DataFlowRangeAnalysis &DFRA,
+       ConstraintCandidatesCache &CandidatesCache,
        bool ZeroExtendConstraints);
 
 template<>
