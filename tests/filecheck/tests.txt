@@ -363,6 +363,7 @@ clift/operations/do-while-without-condition.mlir
 clift/operations/for-with-initializer.mlir
 clift/operations/for-without-condition.mlir
 clift/operations/function-with-attributes.mlir
+clift/operations/function-with-empty-body.mlir
 clift/operations/function-with-mistyped-return.mlir
 clift/operations/global-variable-with-mistyped-initializer.mlir
 clift/operations/global-variable.mlir

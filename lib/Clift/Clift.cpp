@@ -461,8 +461,15 @@ mlir::ParseResult FunctionOp::parse(mlir::OpAsmParser &Parser,
 
   auto *Body = Result.addRegion();
   auto RegionParseResult = Parser.parseOptionalRegion(*Body, Arguments);
-  if (RegionParseResult.has_value() && mlir::failed(*RegionParseResult))
-    return mlir::failure();
+  if (RegionParseResult.has_value()) {
+    if (mlir::failed(*RegionParseResult))
+      return mlir::failure();
+
+    // An empty block is needed to disambiguate between no definition and an
+    // empty definition.
+    if (Body->empty())
+      Body->emplaceBlock();
+  }
 
   return mlir::success();
 }
