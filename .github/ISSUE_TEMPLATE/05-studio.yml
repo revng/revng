@@ -1,0 +1,65 @@
+#
+# This file is distributed under the MIT License. See LICENSE.md for details.
+#
+
+name: rev.ng Studio problem
+description: rev.ng Studio, the UI, fails to install or misbehaves.
+body:
+  - type: dropdown
+    id: problem-type
+    attributes:
+      label: Type of problem
+      options:
+        - Installation issue
+        - UI problem
+    validations:
+      required: true
+
+  - type: input
+    id: distribution
+    attributes:
+      label: Linux distribution
+      description: Name and version.
+      placeholder: Ubuntu 24.04
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Problem description
+      description: What you did, what happened and what you expected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: commands
+    attributes:
+      label: Commands and output
+      description: The exact commands to reproduce the problem, from installation to launching rev.ng Studio, and their full output.
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots
+      description: Attach screenshots of the problem.
+      placeholder: Drop screenshots here
+
+  - type: checkboxes
+    id: recap
+    attributes:
+      label: Final recap
+      options:
+        - label: "This is a bug, not a question or a support request (those go on [Discord](https://discord.gg/wEQtgKJxcX) or [Discourse](https://discuss.rev.ng/))."
+          required: true
+        - label: "This is not a duplicate of an [existing issue](https://github.com/revng/revng/issues?q=is%3Aissue)."
+          required: true
+        - label: "The problem still happens with the latest version of rev.ng Studio."
+          required: true
+        - label: "This issue reports a single problem."
+          required: true
+        - label: "Commands and output are text, not screenshots."
+          required: true
