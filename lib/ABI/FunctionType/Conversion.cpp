@@ -107,6 +107,9 @@ private:
   using RFTArguments = decltype(std::declval<RFT>().Arguments());
   using RFTReturnValues = decltype(std::declval<RFT>().ReturnValues());
 
+  using RegisterVector = llvm::SmallVector<model::Register::Values, 8>;
+  using ModelTypeVector = llvm::SmallVector<model::UpcastableType, 8>;
+
 public:
   struct Converted {
     llvm::SmallVector<model::Argument, 8> RegisterArguments;
@@ -206,6 +209,42 @@ private:
   ///         otherwise.
   std::optional<model::UpcastableType>
   tryConvertingReturnValue(RFTReturnValues Registers);
+
+  /// See \ref abi::Definition::tryDeducingReturnValueRegisterState and
+  /// \ref abi::Definition::enforceReturnValueRegisterState for more information
+  /// on what kind of deductions this applies.
+  std::optional<RegisterVector>
+  applyReturnValueRegisterDeductions(RFTReturnValues Registers);
+
+  /// Attempt to converts a return value that lives in a single register.
+  std::optional<model::UpcastableType>
+  convertSingleRegisterReturnValue(const model::NamedTypedRegister
+                                     &ModelRegister);
+
+  /// Checks if a set of registers looks like a homogeneous float aggregate.
+  std::optional<std::pair<uint64_t, ModelTypeVector>>
+  collectHomogeneousFloatAggregateFields(RFTReturnValues Registers,
+                                         const RegisterVector &Ordered);
+
+  /// Builds the homogeneous float aggregate out of a list of fields.
+  std::optional<model::UpcastableType>
+  buildHomogeneousFloatAggregate(uint64_t FieldSize, ModelTypeVector Fields);
+
+  /// Attempts to converts a multi-register return value into a single flattened
+  /// scalar.
+  std::optional<model::UpcastableType>
+  convertNonAggregateReturnValue(const RegisterVector &Ordered);
+
+  /// Converts a multi-register return value into a struct with one field per
+  /// register.
+  std::optional<model::UpcastableType>
+  buildReturnValueStruct(RFTReturnValues Registers,
+                         const RegisterVector &Ordered);
+
+  /// Attempt to converts a return value that uses multiple registers.
+  std::optional<model::UpcastableType>
+  convertMultiRegisterReturnValue(RFTReturnValues Registers,
+                                  RegisterVector Ordered);
 
 private:
   template<model::AnyType AnyType>
@@ -699,22 +738,8 @@ TCC::tryConvertingStackArguments(const model::UpcastableType &StackStruct,
   return { { New } };
 }
 
-std::optional<model::UpcastableType>
-TCC::tryConvertingReturnValue(RFTReturnValues Registers) {
-  if (Registers.size() == 0) {
-    // The function doesn't return anything.
-    return model::UpcastableType{};
-  }
-
-  // We only convert register-based return values: those that are returned using
-  // a pointer to memory readied by the callee are technically fine without any
-  // intervention (they are just `void` functions that modify some object passed
-  // into them with a pointer.
-  //
-  // We might want to handle this in a different way under some architectures
-  // (i.e. ARM64 because it uses a separate `PointerToCopyLocation` register),
-  // but for now the dumb approach should suffice.
-
+std::optional<TCC::RegisterVector>
+TCC::applyReturnValueRegisterDeductions(RFTReturnValues Registers) {
   auto Unwrap = std::views::transform([](const model::NamedTypedRegister &R) {
     return R.Location();
   });
@@ -727,211 +752,241 @@ TCC::tryConvertingReturnValue(RFTReturnValues Registers) {
   else
     return std::nullopt;
 
-  auto Ordered = ABI.sortReturnValues(std::move(Deduced));
+  return ABI.sortReturnValues(std::move(Deduced));
+}
 
-  if (Ordered.size() == 1) {
-    // Only one register is used.
-    model::Register::Values Register = *Ordered.begin();
-    if (auto Iter = Registers.find(Register); Iter != Registers.end()) {
-      model::UpcastableType Result = model::copyType(*Iter->Type());
+std::optional<model::UpcastableType>
+TCC::convertSingleRegisterReturnValue(const model::NamedTypedRegister
+                                        &ModelRegister) {
+  const model::Register::Values Register = ModelRegister.Location();
+  model::UpcastableType Result = model::copyType(*ModelRegister.Type());
 
-      // Before triggering the strategy logic, attempt to refine the type
-      // (a 64-bit generic in zmm0 is to be treated as `double`).
-      if (llvm::is_contained(ABI.FloatReturnValueRegisters(), Register))
-        if (auto Refined = promoteGenericToFloat(*Result))
-          Result = std::move(*Refined);
+  // Before triggering the strategy logic, attempt to refine the type
+  // (a 64-bit generic in zmm0 is to be treated as `double`).
+  if (llvm::is_contained(ABI.FloatReturnValueRegisters(), Register))
+    if (auto Refined = promoteGenericToFloat(*Result))
+      Result = std::move(*Refined);
 
-      if (not canRepresentReturnValue(ABI, *Result, Register))
-        return std::nullopt;
+  if (not canRepresentReturnValue(ABI, *Result, Register))
+    return std::nullopt;
 
-      return Result;
+  return Result;
+}
+
+std::optional<std::pair<uint64_t, TCC::ModelTypeVector>>
+TCC::collectHomogeneousFloatAggregateFields(RFTReturnValues Registers,
+                                            const RegisterVector &Ordered) {
+  auto IsRegisterNonFloat = std::views::filter([this](const auto &R) {
+    return not llvm::is_contained(ABI.FloatReturnValueRegisters(), R);
+  });
+  if (Ordered.size() > ABI.MaximumHFAFieldCount()
+      or not std::ranges::empty(Ordered | IsRegisterNonFloat))
+    return std::nullopt;
+
+  std::optional<uint64_t> FieldSize;
+  ModelTypeVector Fields;
+  for (model::Register::Values Register : Ordered) {
+    auto Iterator = Registers.find(Register);
+    if (Iterator != Registers.end()) {
+      auto &FT = Fields.emplace_back(model::copyType(*Iterator->Type()));
+      revng_assert(FT->isScalar(),
+                   "Aggregates as RFT arguments/return-values are not "
+                   "supported.");
+
+      // NOTE: all the registers here are guaranteed to be floating point,
+      //       see `std::ranges::empty(Ordered | IsRegisterNonFloat)`
+      //       guard above.
+      if (auto R = promoteGenericToFloat(*FT))
+        FT = std::move(*R);
+
+      // For this to turn into a HFA, all the fields must be floating
+      // point primitives of the same size.
+      if (not FT->isFloatPrimitive()
+          or (FieldSize and *FieldSize != *FT->size())) {
+        FieldSize = std::nullopt;
+        break;
+      }
+
+      FieldSize = *FT->size();
 
     } else {
-      // One register without a set type - make the type up.
-
-      // But first, make sure ignored strategy does not interfere.
-      if (not canRepresentReturnValue(ABI,
-                                      *model::PrimitiveType::make(Register),
-                                      Register))
-        return std::nullopt;
-
-      return model::PrimitiveType::make(*Ordered.begin());
+      // Use `nullptr` to mark typeless registers. If this is indeed
+      // a HFA, we'll place a primitive on the appropriate size in its
+      // place later.
+      Fields.emplace_back(nullptr);
     }
+  }
+
+  if (not FieldSize.has_value())
+    return std::nullopt;
+
+  // This is a HFA, return it.
+  return std::pair{ *FieldSize, std::move(Fields) };
+}
+
+std::optional<model::UpcastableType>
+TCC::buildHomogeneousFloatAggregate(uint64_t FieldSize,
+                                    ModelTypeVector Fields) {
+  revng_assert(model::PrimitiveType::isFloatSizeValid(FieldSize));
+  auto &&[Equivalent, ReturnType] = Bucket.makeStructDefinition();
+  for (const model::UpcastableType &FieldType : Fields) {
+    if (not FieldType.isEmpty()) {
+      Equivalent.addField(Equivalent.Size(), FieldType.copy());
+      Equivalent.Size() += *FieldType->size();
+
+    } else {
+      Equivalent.addField(Equivalent.Size(),
+                          model::PrimitiveType::makeFloat(FieldSize));
+      Equivalent.Size() += FieldSize;
+    }
+  }
+
+  // HFA should be valid according to both implementations.
+  revng_assert(asHomogeneousFloatAggregate(Equivalent,
+                                           ABI.MaximumHFAFieldCount()));
+
+  // HFAs can only be returned if a dedicated register strategy is used.
+  const auto Strategy = ABI.FloatingPointReturnValueStrategy();
+  namespace FPS = FloatingPointStrategy;
+  if (Strategy != FPS::NextRegisterFromTheDedicatedSet) {
+    revng_log(Log,
+              "FAIL: a HFA return value requires a dedicated floating "
+              "point register set. Instead `"
+                << model::ABI::getName(ABI.ABI()) << "` uses `"
+                << toString(Strategy) << "` strategy.");
+    return std::nullopt;
+  }
+
+  return std::move(ReturnType);
+}
+
+std::optional<model::UpcastableType>
+TCC::convertNonAggregateReturnValue(const RegisterVector &Ordered) {
+  if (ABI.MaximumGPRsPerScalarReturnValue() < Ordered.size()) {
+    // It cannot be a scalar either.
+    revng_log(Log,
+              "No known return value type supports that many registers ("
+                << Ordered.size() << ") under "
+                << model::ABI::getName(ABI.ABI()) << ":\n");
+    return std::nullopt;
+  }
+
+  // It's probably a scalar, replace its type with a fake one making sure
+  // at least the size adds up.
+  //
+  // TODO: sadly this discards type information from the registers, look
+  //       into preserving it at least partially.
+  uint64_t PointerSize = model::ABI::getPointerSize(ABI.ABI());
+  uint64_t PrimitiveSize = Ordered.size() * PointerSize;
+  if (ABI.findIntegerType(PrimitiveSize) != nullptr)
+    return model::PrimitiveType::makeGeneric(PrimitiveSize);
+
+  revng_log(Log,
+            "The primitive return value ("
+              << Ordered.size() << " bytes) is not a valid scalar under "
+              << model::ABI::getName(ABI.ABI()) << ":\n");
+  return std::nullopt;
+}
+
+std::optional<model::UpcastableType>
+TCC::buildReturnValueStruct(RFTReturnValues Registers,
+                            const RegisterVector &Ordered) {
+  auto &&[Struct, ReturnType] = Bucket.makeStructDefinition();
+  for (auto &&[Index, Register] : llvm::enumerate(Ordered)) {
+    // Make a separate field for each register.
+    model::StructField Field;
+    Field.Offset() = Struct.Size();
+
+    // Take the type the register currently describes, if any.
+    if (auto Iter = Registers.find(Register); Iter != Registers.end())
+      Field.Type() = model::copyType(*Iter->Type());
+    else
+      Field.Type() = model::PrimitiveType::make(Register);
+
+    // Before triggering the strategy logic, attempt to refine the type
+    // (a 64-bit generic in zmm0 is to be treated as `double`).
+    if (llvm::is_contained(ABI.FloatReturnValueRegisters(), Register))
+      if (auto Refined = promoteGenericToFloat(*Field.Type()))
+        Field.Type() = std::move(*Refined);
+
+    if (ABI.MaximumHFAFieldCount() == 0
+        and not canRepresentReturnValue(ABI, *Field.Type(), Register))
+      return std::nullopt;
+
+    // TODO: ensure that the type is in fact naturally aligned
+
+    std::optional<uint64_t> FieldSize = Field.Type()->size();
+    revng_assert(FieldSize.has_value() && FieldSize.value() != 0);
+
+    // Round the next offset based on the natural alignment.
+    Struct.Size() = llvm::alignToPowerOf2(Struct.Size(),
+                                          *ABI.alignment(*Field.Type()));
+
+    // Insert the field
+    Struct.Fields().insert(std::move(Field));
+
+    // Update the total struct size: insert some padding, except for
+    // the last field - intentionally don't assume trailing padding here.
+    if (Index + 1 == Ordered.size()) {
+      Struct.Size() += FieldSize.value();
+
+    } else {
+      Struct.Size() += paddedSizeOnStack(FieldSize.value(),
+                                         ABI.MinimumStackArgumentSize());
+    }
+  }
+
+  revng_assert(Struct.Size() != 0 && !Struct.Fields().empty());
+  return std::move(ReturnType);
+}
+
+std::optional<model::UpcastableType>
+TCC::convertMultiRegisterReturnValue(RFTReturnValues Registers,
+                                     RegisterVector Ordered) {
+  // First, check if it can be a homogeneous float aggregate.
+  if (auto HFA = collectHomogeneousFloatAggregateFields(Registers, Ordered)) {
+    auto [FieldSize, Fields] = std::move(*HFA);
+    return buildHomogeneousFloatAggregate(FieldSize, std::move(Fields));
+  }
+
+  // Not a HFA, fall back to the usual aggregate handling.
+  if (Ordered.size() <= ABI.MaximumGPRsPerAggregateReturnValue()) {
+    // It could be a struct, go the conservative route and make one for it.
+    return buildReturnValueStruct(Registers, Ordered);
+
   } else {
-    // Multiple registers, it's either a struct or a big scalar.
+    // It's bigger than the maximum allowed struct, try a primitive.
+    return convertNonAggregateReturnValue(Ordered);
+  }
+}
 
-    // First, check if it can possibly be a struct.
-    bool CanBeAStruct = true;
-    if (ABI.MaximumHFAFieldCount() != 0) {
-      auto IsRegisterNonFloat = std::views::filter([this](const auto &R) {
-        return not llvm::is_contained(ABI.FloatReturnValueRegisters(), R);
-      });
-      if (Ordered.size() > ABI.MaximumHFAFieldCount()
-          or not std::ranges::empty(Ordered | IsRegisterNonFloat)) {
-        // Either there are too many registers or there are non-floats in
-        // the mix. Both mean HFA logic does not apply.
-        const uint64_t RegisterLimit = ABI.MaximumGPRsPerAggregateReturnValue();
-        CanBeAStruct = RegisterLimit >= Ordered.size();
+std::optional<model::UpcastableType>
+TCC::tryConvertingReturnValue(RFTReturnValues Registers) {
+  if (Registers.size() == 0) {
+    // The function doesn't return anything.
+    return model::UpcastableType{};
+  }
 
-      } else {
-        std::optional<uint64_t> FieldSize;
-        llvm::SmallVector<model::UpcastableType, 8> Fields;
-        for (model::Register::Values Register : Ordered) {
-          auto Iterator = Registers.find(Register);
-          if (Iterator != Registers.end()) {
-            auto &FT = Fields.emplace_back(model::copyType(*Iterator->Type()));
-            revng_assert(FT->isScalar(),
-                         "Aggregates as RFT arguments/return-values are not "
-                         "supported.");
+  // We only convert register-based return values: those that are returned using
+  // a pointer to memory readied by the callee are technically fine without any
+  // intervention (they are just `void` functions that modify some object passed
+  // into them with a pointer).
+  //
+  // We might want to handle this in a different way under some architectures
+  // (i.e. ARM64 because it uses a dedicated `PointerToCopyLocation` register),
+  // but for now the dumb approach should suffice.
 
-            // NOTE: all the registers here are guaranteed to be floating point,
-            //       see `std::ranges::empty(Ordered | IsRegisterNonFloat)`
-            //       guard above.
-            if (auto R = promoteGenericToFloat(*FT))
-              FT = std::move(*R);
+  auto Ordered = applyReturnValueRegisterDeductions(Registers);
+  if (not Ordered.has_value())
+    return std::nullopt;
 
-            // For this to turn into a HFA, all the fields must be floating
-            // point primitives of the same size.
-            if (not FT->isFloatPrimitive()
-                or (FieldSize and *FieldSize != *FT->size())) {
-              FieldSize = std::nullopt;
-              break;
-            }
+  if (Ordered->size() == 1) {
+    auto NamedTypedRegister = Registers.find(Ordered->front());
+    revng_assert(NamedTypedRegister != Registers.end());
+    return convertSingleRegisterReturnValue(*NamedTypedRegister);
 
-            FieldSize = *FT->size();
-
-          } else {
-            // Use `nullptr` to mark typeless registers. If this is indeed
-            // a HFA, we'll place a primitive on the appropriate size in its
-            // place later.
-            Fields.emplace_back(nullptr);
-          }
-        }
-
-        if (FieldSize.has_value()) {
-          // This is a HFA, let's build it.
-          revng_assert(model::PrimitiveType::isFloatSizeValid(*FieldSize));
-          auto &&[Equivalent, ReturnType] = Bucket.makeStructDefinition();
-          for (const model::UpcastableType &FieldType : Fields) {
-            if (not FieldType.isEmpty()) {
-              Equivalent.addField(Equivalent.Size(), FieldType.copy());
-              Equivalent.Size() += *FieldType->size();
-
-            } else {
-              Equivalent.addField(Equivalent.Size(),
-                                  model::PrimitiveType::makeFloat(*FieldSize));
-              Equivalent.Size() += *FieldSize;
-            }
-          }
-
-          // HFA should be valid according to both implementations.
-          revng_assert(asHomogeneousFloatAggregate(Equivalent,
-                                                   ABI.MaximumHFAFieldCount()));
-
-          // HFAs can only be returned if a dedicated register strategy is used.
-          const auto Strategy = ABI.FloatingPointReturnValueStrategy();
-          namespace FPS = FloatingPointStrategy;
-          if (Strategy != FPS::NextRegisterFromTheDedicatedSet) {
-            revng_log(Log,
-                      "FAIL: a HFA return value requires a dedicated floating "
-                      "point register set. Instead `"
-                        << model::ABI::getName(ABI.ABI()) << "` uses `"
-                        << toString(Strategy) << "` strategy.");
-            return std::nullopt;
-          }
-
-          return std::move(ReturnType);
-
-        } else {
-          // Not a HFA, fall back to the usual aggregate handling.
-          uint64_t RegisterLimit = ABI.MaximumGPRsPerAggregateReturnValue();
-          CanBeAStruct = RegisterLimit >= Ordered.size();
-        }
-      }
-
-    } else {
-      // For other ABIs we just need to check if the number of registers is
-      // within the limit.
-      CanBeAStruct = ABI.MaximumGPRsPerAggregateReturnValue() >= Ordered.size();
-    }
-
-    if (not CanBeAStruct) {
-      // It cannot be a struct, it's bigger than allowed.
-      if (ABI.MaximumGPRsPerScalarReturnValue() < Ordered.size()) {
-        // It cannot be a scalar either.
-        revng_log(Log,
-                  "No known return value type supports that many registers ("
-                    << Ordered.size() << ") under "
-                    << model::ABI::getName(ABI.ABI()) << ":\n");
-        return std::nullopt;
-      }
-
-      // It's probably a scalar, replace its type with a fake one making sure
-      // at least the size adds up.
-      //
-      // TODO: sadly this discards type information from the registers, look
-      //       into preserving it at least partially.
-      uint64_t PointerSize = model::ABI::getPointerSize(ABI.ABI());
-      uint64_t PrimitiveSize = Ordered.size() * PointerSize;
-      if (ABI.findIntegerType(PrimitiveSize) != nullptr) {
-        return model::PrimitiveType::makeGeneric(PrimitiveSize);
-      } else {
-        revng_log(Log,
-                  "The primitive return value ("
-                    << Ordered.size() << " bytes) is not a valid scalar under "
-                    << model::ABI::getName(ABI.ABI()) << ":\n");
-        return std::nullopt;
-      }
-    } else {
-      // It could be a struct, go the conservative route and make one for it.
-      auto &&[Struct, ReturnType] = Bucket.makeStructDefinition();
-      for (auto &&[Index, Register] : llvm::enumerate(Ordered)) {
-        // Make a separate field for each register.
-        model::StructField Field;
-        Field.Offset() = Struct.Size();
-
-        // Take the type the register currently describes, if any.
-        if (auto Iter = Registers.find(Register); Iter != Registers.end())
-          Field.Type() = model::copyType(*Iter->Type());
-        else
-          Field.Type() = model::PrimitiveType::make(Register);
-
-        // Before triggering the strategy logic, attempt to refine the type
-        // (a 64-bit generic in zmm0 is to be treated as `double`).
-        if (llvm::is_contained(ABI.FloatReturnValueRegisters(), Register))
-          if (auto Refined = promoteGenericToFloat(*Field.Type()))
-            Field.Type() = std::move(*Refined);
-
-        if (ABI.MaximumHFAFieldCount() == 0
-            and not canRepresentReturnValue(ABI, *Field.Type(), Register))
-          return std::nullopt;
-
-        // TODO: ensure that the type is in fact naturally aligned
-
-        std::optional<uint64_t> FieldSize = Field.Type()->size();
-        revng_assert(FieldSize.has_value() && FieldSize.value() != 0);
-
-        // Round the next offset based on the natural alignment.
-        Struct.Size() = llvm::alignToPowerOf2(Struct.Size(),
-                                              *ABI.alignment(*Field.Type()));
-
-        // Insert the field
-        Struct.Fields().insert(std::move(Field));
-
-        // Update the total struct size: insert some padding, except for
-        // the last field - intentionally don't assume trailing padding here.
-        if (Index + 1 == Ordered.size()) {
-          Struct.Size() += FieldSize.value();
-
-        } else {
-          Struct.Size() += paddedSizeOnStack(FieldSize.value(),
-                                             ABI.MinimumStackArgumentSize());
-        }
-      }
-
-      revng_assert(Struct.Size() != 0 && !Struct.Fields().empty());
-      return std::move(ReturnType);
-    }
+  } else {
+    return convertMultiRegisterReturnValue(Registers, std::move(*Ordered));
   }
 }
 
