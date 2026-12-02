@@ -36,16 +36,41 @@ namespace abi::FunctionType {
 /// meaning such CFTs would not result in the exact same padding amounts in
 /// all the cases.
 static bool canRepresentArgument(const abi::Definition &ABI,
-                                 const model::Type &Type) {
+                                 const model::Type &Type,
+                                 const model::Register::Values Register =
+                                   model::Register::Invalid) {
   const auto Strategy = argumentStrategy(ABI, floatingPointKind(Type));
-  return Strategy != FloatingPointStrategy::Ignored;
+  if (Strategy != FloatingPointStrategy::Ignored)
+    return true;
+
+  std::string Where = "on the stack";
+  if (Register != model::Register::Invalid)
+    Where = "in `" + model::Register::getRegisterName(Register).str() + "`";
+
+  revng_log(Log,
+            "FAIL: the argument " << Where << " of type `" << Type.toString()
+                                  << "` cannot be represented under `"
+                                  << model::ABI::getName(ABI.ABI())
+                                  << "`, whose floating point strategy is "
+                                     "`Ignored`.");
+  return false;
 }
 
 /// Checks whether \p ABI can represent a return value described by \p Type.
 static bool canRepresentReturnValue(const abi::Definition &ABI,
-                                    const model::Type &T) {
-  const auto Strategy = returnValueStrategy(ABI, floatingPointKind(T));
-  return Strategy != FloatingPointStrategy::Ignored;
+                                    const model::Type &Type,
+                                    model::Register::Values Register) {
+  const auto Strategy = returnValueStrategy(ABI, floatingPointKind(Type));
+  if (Strategy != FloatingPointStrategy::Ignored)
+    return true;
+
+  revng_log(Log,
+            "FAIL: the return value in `"
+              << model::Register::getRegisterName(Register) << "` of type `"
+              << Type.toString() << "` cannot be represented under `"
+              << model::ABI::getName(ABI.ABI())
+              << "`, whose floating point strategy is `Ignored`.");
+  return false;
 }
 
 /// This helper attempts to refine a type of something known to be passed in
@@ -304,15 +329,8 @@ TCC::tryConvertingRegisterArguments(RFTArguments Registers) {
         if (auto R = promoteGenericToFloat(*Type))
           Type = std::move(*R);
 
-      if (not canRepresentArgument(ABI, *Type)) {
-        revng_log(Log,
-                  "FAIL: the argument in `"
-                    << model::Register::getRegisterName(Register)
-                    << "` cannot be represented under `"
-                    << model::ABI::getName(ABI.ABI())
-                    << "`, whose floating point strategy is `Ignored`.");
+      if (not canRepresentArgument(ABI, *Type, Register))
         return std::nullopt;
-      }
 
       // If the current register is confirmed to be in use, convert it into
       // an argument while preserving its type and metadata.
@@ -527,15 +545,8 @@ TCC::tryConvertingStackArguments(const model::UpcastableType &StackStruct,
 
     while (not RemainingRange.empty()) {
       const auto &CurrentArgument = *RemainingRange.begin();
-      if (not canRepresentArgument(ABI, *CurrentArgument.Type())) {
-        revng_log(Log,
-                  "FAIL: the stack argument of type `"
-                    << CurrentArgument.Type()->toString()
-                    << "` cannot be represented under `"
-                    << model::ABI::getName(ABI.ABI())
-                    << "`, whose floating point strategy is `Ignored`.");
+      if (not canRepresentArgument(ABI, *CurrentArgument.Type()))
         return std::nullopt;
-      }
 
       ArgumentProperties CurrentArgumentProperties = {
         .Offset = CurrentArgument.Offset(),
@@ -662,14 +673,8 @@ TCC::tryConvertingStackArguments(const model::UpcastableType &StackStruct,
     return std::nullopt;
   }
 
-  if (not canRepresentArgument(ABI, *StackStruct)) {
-    revng_log(Log,
-              "FAIL: the stack arguments of type `"
-                << StackStruct->toString() << "` cannot be represented under `"
-                << model::ABI::getName(ABI.ABI())
-                << "`, whose floating point strategy is `Ignored`.");
+  if (not canRepresentArgument(ABI, *StackStruct))
     return std::nullopt;
-  }
 
   ArgumentProperties FullStackProperties = {
     .Offset = 0, .Size = Stack.Size(), .Alignment = adjustedAlignment(Stack)
@@ -736,15 +741,8 @@ TCC::tryConvertingReturnValue(RFTReturnValues Registers) {
         if (auto Refined = promoteGenericToFloat(*Result))
           Result = std::move(*Refined);
 
-      if (not canRepresentReturnValue(ABI, *Result)) {
-        revng_log(Log,
-                  "FAIL: the return value in `"
-                    << model::Register::getRegisterName(Register)
-                    << "` cannot be represented under `"
-                    << model::ABI::getName(ABI.ABI())
-                    << "`, whose floating point strategy is `Ignored`.");
+      if (not canRepresentReturnValue(ABI, *Result, Register))
         return std::nullopt;
-      }
 
       return Result;
 
@@ -753,15 +751,9 @@ TCC::tryConvertingReturnValue(RFTReturnValues Registers) {
 
       // But first, make sure ignored strategy does not interfere.
       if (not canRepresentReturnValue(ABI,
-                                      *model::PrimitiveType::make(Register))) {
-        revng_log(Log,
-                  "FAIL: the return value in `"
-                    << model::Register::getRegisterName(Register)
-                    << "` cannot be represented under `"
-                    << model::ABI::getName(ABI.ABI())
-                    << "`, whose floating point strategy is `Ignored`.");
+                                      *model::PrimitiveType::make(Register),
+                                      Register))
         return std::nullopt;
-      }
 
       return model::PrimitiveType::make(*Ordered.begin());
     }
@@ -911,15 +903,8 @@ TCC::tryConvertingReturnValue(RFTReturnValues Registers) {
             Field.Type() = std::move(*Refined);
 
         if (ABI.MaximumHFAFieldCount() == 0
-            and not canRepresentReturnValue(ABI, *Field.Type())) {
-          revng_log(Log,
-                    "FAIL: the return value in `"
-                      << model::Register::getRegisterName(Register)
-                      << "` cannot be represented under `"
-                      << model::ABI::getName(ABI.ABI())
-                      << "`, whose floating point strategy is `Ignored`.");
+            and not canRepresentReturnValue(ABI, *Field.Type(), Register))
           return std::nullopt;
-        }
 
         // TODO: ensure that the type is in fact naturally aligned
 
