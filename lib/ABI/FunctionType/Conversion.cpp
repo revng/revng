@@ -203,6 +203,30 @@ private:
   tryConvertingStackArguments(const model::UpcastableType &StackStruct,
                               ArgumentDistributor Distributor);
 
+  /// A simple struct for keeping track of the progress made inside
+  /// \ref convertSimpleStackArguments
+  struct StackArgumentProgress {
+    std::optional<ArgumentProperties> LastConverted;
+    llvm::SmallVector<model::Argument, 8> Result;
+  };
+
+  /// Converts as many fields into separate arguments as it can.
+  std::optional<StackArgumentProgress>
+  convertSimpleStackArguments(const model::StructDefinition &Stack,
+                              ArgumentDistributor &Distributor);
+
+  /// Attempts to make sense of what \ref convertSimpleStackArguments left
+  /// after it ran.
+  std::optional<llvm::SmallVector<model::Argument, 8>>
+  tryConvertingRemainingFields(const model::StructDefinition &Stack,
+                               StackArgumentProgress Progress,
+                               ArgumentDistributor &Distributor);
+
+  /// Converts the entire stack struct into a single argument.
+  std::optional<llvm::SmallVector<model::Argument, 8>>
+  trySingleStackArgument(const model::UpcastableType &StackStruct,
+                         ArgumentDistributor Distributor);
+
   /// Helper used for converting return values to the c-style representation
   ///
   /// \param Registers a set of registers confirmed to be in use by
@@ -527,179 +551,212 @@ TCC::tryConvertingStackArguments(const model::UpcastableType &StackStruct,
     return llvm::SmallVector<model::Argument, 8>{};
   }
 
-  llvm::SmallVector<model::Argument, 8> Result;
-  uint64_t InitialIndexOffset = Distributor.ArgumentIndex;
-  if (!StackStruct->isTypedef() && !model::hasMetadata(Stack)) {
-    // NOTE: Only proceed with trying to "split" the stack struct up if it has
-    //       no metadata attached: as in, it doesn't have a user-defined
-    //       `Name` or a `Comment` or any other fields we'll mark as
-    //       metadata in the future.
+  if (StackStruct->isTypedef() or model::hasMetadata(Stack)) {
+    // If the stack struct has any metadata attached, we don't want to lose
+    // said metadata, so only proceed if the entire struct can be used as is.
+    return trySingleStackArgument(StackStruct, Distributor);
+  }
 
-    if (Stack.Fields().empty())
-      revng_log(Log, "Stack struct has no fields.");
+  if (Stack.Fields().empty())
+    revng_log(Log, "Stack struct has no fields.");
 
-    // If none of our unrolling attempts work and we have to fall back onto
-    // the full struct distribution, we'd need a "fresh" distributor, so make
-    // a copy of one now.
-    ArgumentDistributor BackupDistributor = Distributor;
+  // If none of our unrolling attempts work and we have to fall back onto
+  // the full struct distribution, we'd need a "fresh" distributor, so make
+  // a copy of one now.
+  ArgumentDistributor BackupDistributor = Distributor;
 
-    std::optional<ArgumentProperties> PreviousArgumentProperties = std::nullopt;
+  auto Progress = convertSimpleStackArguments(Stack, Distributor);
+  if (not Progress.has_value())
+    return std::nullopt;
 
-    // Keeping this as a remaining argument range allows us to keep its value
-    // even when the loop is aborted (which happens when we meet an argument
-    // we cannot just convert "as is").
-    auto RemainingRange = std::ranges::subrange(Stack.Fields().begin(),
-                                                Stack.Fields().end());
+  if (auto Result = tryConvertingRemainingFields(Stack,
+                                                 std::move(*Progress),
+                                                 Distributor))
+    return Result;
 
-    // Some ABIs require the stack arguments to start at an offset (usually 4
-    // words, enough space to put all the register arguments). This branch
-    // handles that by adjusting the `RemainingRange` to account for it.
-    if (auto SkippedBytes = ABI.UnusedStackArgumentBytes()) {
-      revng_assert(SkippedBytes % ABI.getPointerSize() == 0);
+  // Reaching this far means that we couldn't do much and that our best bet is
+  // to try and use the entire stack struct as a single argument.
+  //
+  // Note that any distribution attempts we made before this should be
+  // discarded before we proceed. And the easiest way to do that is to restore
+  // the distributor from the backup created earlier.
+  std::swap(BackupDistributor, Distributor);
 
-      auto Iterator = Stack.Fields().find(SkippedBytes);
-      if (Iterator == Stack.Fields().end()) {
-        revng_log(Log,
-                  "Area at the top of the stack dedicated for storing "
-                  "registers seems malformed (as in, there is no field for "
-                  "the *actual* first stack argument), abort the conversion.");
-        return std::nullopt;
-      }
+  return trySingleStackArgument(StackStruct, Distributor);
+}
 
+std::optional<TCC::StackArgumentProgress>
+TCC::convertSimpleStackArguments(const model::StructDefinition &Stack,
+                                 ArgumentDistributor &Distributor) {
+  std::optional<ArgumentProperties> PreviousArgumentProperties = std::nullopt;
+
+  // Keeping this as a remaining argument range allows us to keep its value
+  // even when the loop is aborted (which happens when we meet an argument
+  // we cannot just convert "as is").
+  auto RemainingRange = std::ranges::subrange(Stack.Fields().begin(),
+                                              Stack.Fields().end());
+
+  // Some ABIs require the stack arguments to start at an offset (usually 4
+  // words, enough space to put all the register arguments). This branch
+  // handles that by adjusting the `RemainingRange` to account for it.
+  if (auto SkippedBytes = ABI.UnusedStackArgumentBytes()) {
+    revng_assert(SkippedBytes % ABI.getPointerSize() == 0);
+
+    auto Iterator = Stack.Fields().find(SkippedBytes);
+    if (Iterator == Stack.Fields().end()) {
       revng_log(Log,
-                "Skipping some fields because they fall into an reserved part "
-                "of the stack.");
-
-      RemainingRange = std::ranges::subrange(Iterator, Stack.Fields().end());
-
-      if (Iterator != Stack.Fields().begin()) {
-        auto Previous = std::prev(Iterator);
-        PreviousArgumentProperties = ArgumentProperties{
-          .Offset = Previous->Offset(),
-          .Size = *Previous->Type()->size(),
-          .Alignment = adjustedAlignment(*Previous->Type())
-        };
-      }
+                "Area at the top of the stack dedicated for storing "
+                "registers seems malformed (as in, there is no field for "
+                "the *actual* first stack argument), abort the conversion.");
+      return std::nullopt;
     }
 
-    while (not RemainingRange.empty()) {
-      const auto &CurrentArgument = *RemainingRange.begin();
-      if (not canRepresentArgument(ABI, *CurrentArgument.Type()))
-        return std::nullopt;
+    revng_log(Log,
+              "Skipping some fields because they fall into an reserved part "
+              "of the stack.");
 
-      ArgumentProperties CurrentArgumentProperties = {
-        .Offset = CurrentArgument.Offset(),
-        .Size = *CurrentArgument.Type()->size(),
-        .Alignment = adjustedAlignment(*CurrentArgument.Type())
+    RemainingRange = std::ranges::subrange(Iterator, Stack.Fields().end());
+
+    if (Iterator != Stack.Fields().begin()) {
+      auto Previous = std::prev(Iterator);
+      PreviousArgumentProperties = ArgumentProperties{
+        .Offset = Previous->Offset(),
+        .Size = *Previous->Type()->size(),
+        .Alignment = adjustedAlignment(*Previous->Type())
+      };
+    }
+  }
+
+  StackArgumentProgress Progress;
+  while (not RemainingRange.empty()) {
+    const auto &CurrentArgument = *RemainingRange.begin();
+    if (not canRepresentArgument(ABI, *CurrentArgument.Type()))
+      return std::nullopt;
+
+    ArgumentProperties CurrentArgumentProperties = {
+      .Offset = CurrentArgument.Offset(),
+      .Size = *CurrentArgument.Type()->size(),
+      .Alignment = adjustedAlignment(*CurrentArgument.Type())
+    };
+
+    if (!canBeNext(Distributor,
+                   *CurrentArgument.Type(),
+                   CurrentArgumentProperties,
+                   PreviousArgumentProperties)) {
+      // We met a argument we cannot just "add" as is.
+      break;
+    }
+
+    // Create the argument from this field.
+    model::Argument &New = Progress.Result.emplace_back();
+    model::copyMetadata(New, CurrentArgument);
+    New.Index() = Distributor.ArgumentIndex - 1;
+    New.Type() = CurrentArgument.Type();
+
+    PreviousArgumentProperties = CurrentArgumentProperties;
+    RemainingRange = std::ranges::subrange(std::next(RemainingRange.begin()),
+                                           Stack.Fields().end());
+  }
+
+  Progress.LastConverted = PreviousArgumentProperties;
+  return Progress;
+}
+
+std::optional<llvm::SmallVector<model::Argument, 8>>
+TCC::tryConvertingRemainingFields(const model::StructDefinition &Stack,
+                                  StackArgumentProgress Progress,
+                                  ArgumentDistributor &Distributor) {
+  if (not Progress.LastConverted.has_value())
+    return std::nullopt;
+
+  // Having previous argument property set means that we successfully
+  // distributed at least one argument, but it doesn't mean we have handled
+  // all of them.
+  //
+  // So that's exactly what we need to check for now.
+
+  auto [PreviousOffset,
+        PreviousSize,
+        PreviousAlignment] = *Progress.LastConverted;
+  uint64_t StartingOffset = PreviousOffset
+                            + paddedSizeOnStack(PreviousSize,
+                                                PreviousAlignment);
+  auto StartingFieldIterator = Stack.Fields().lower_bound(StartingOffset);
+  auto RemainingRange = std::ranges::subrange(StartingFieldIterator,
+                                              Stack.Fields().end());
+
+  uint64_t CurrentAlignment = ABI.MinimumStackArgumentSize();
+  if (not RemainingRange.empty())
+    CurrentAlignment = adjustedAlignment(*RemainingRange.begin()->Type());
+  StartingOffset = llvm::alignToPowerOf2(StartingOffset, CurrentAlignment);
+
+  if (StartingOffset < Stack.Size()) {
+    // We still have unhandled data at the end of the stack,
+    // try to pack them into a struct and see if such a struct would
+    // make any sense.
+    revng_log(Log,
+              "Some fields were converted successfully, try to slot in the "
+              "rest as a struct.");
+
+    if (not RemainingRange.empty()
+        and RemainingRange.begin()->Offset() != StartingOffset) {
+      revng_log(Log,
+                "The remaining arguments do not start where they would "
+                "be distributed (a hole in the stack), so they cannot be "
+                "packed into a struct without changing the layout.");
+
+    } else {
+      model::StructDefinition RemainingArgs;
+      RemainingArgs.Size() = Stack.Size() - StartingOffset;
+      for (const auto &Field : RemainingRange) {
+        model::StructField Copy = Field;
+        revng_assert(Copy.Offset() >= StartingOffset);
+        Copy.Offset() -= StartingOffset;
+        RemainingArgs.Fields().emplace(std::move(Copy));
+      }
+
+      ArgumentProperties RemainingProperties = {
+        .Offset = StartingOffset,
+        .Size = RemainingArgs.Size(),
+        .Alignment = adjustedAlignment(RemainingArgs)
       };
 
-      if (!canBeNext(Distributor,
-                     *CurrentArgument.Type(),
-                     CurrentArgumentProperties,
-                     PreviousArgumentProperties)) {
-        // We met a argument we cannot just "add" as is.
-        break;
-      }
+      const auto &PLC = Progress.LastConverted;
+      if (canBeNext(Distributor, RemainingArgs, RemainingProperties, PLC)) {
+        revng_log(Log, "Struct for the remaining arguments worked.");
+        model::Argument &New = Progress.Result.emplace_back();
+        New.Index() = Distributor.ArgumentIndex - 1;
 
-      // Create the argument from this field.
-      model::Argument &New = Result.emplace_back();
-      model::copyMetadata(New, CurrentArgument);
-      New.Index() = Distributor.ArgumentIndex - 1;
-      New.Type() = CurrentArgument.Type();
+        auto &RA = RemainingArgs;
+        New.Type() = Bucket.makeStructDefinition(std::move(RA)).second;
 
-      PreviousArgumentProperties = CurrentArgumentProperties;
-      RemainingRange = std::ranges::subrange(std::next(RemainingRange.begin()),
-                                             Stack.Fields().end());
-    }
-
-    if (PreviousArgumentProperties.has_value()) {
-      // Having previous argument property set means that we successfully
-      // distributed at least one argument, but it doesn't mean we have handled
-      // all of them.
-      //
-      // So that's exactly what we need to check for now.
-
-      auto [PreviousOffset,
-            PreviousSize,
-            PreviousAlignment] = *PreviousArgumentProperties;
-      uint64_t StartingOffset = PreviousOffset
-                                + paddedSizeOnStack(PreviousSize,
-                                                    PreviousAlignment);
-
-      uint64_t CurrentAlignment = ABI.MinimumStackArgumentSize();
-      if (not RemainingRange.empty())
-        CurrentAlignment = adjustedAlignment(*RemainingRange.begin()->Type());
-      StartingOffset = llvm::alignToPowerOf2(StartingOffset, CurrentAlignment);
-
-      if (StartingOffset < Stack.Size()) {
-        // We still have unhandled data at the end of the stack,
-        // try to pack them into a struct and see if such a struct would
-        // make any sense.
-        revng_log(Log,
-                  "Some fields were converted successfully, try to slot in the "
-                  "rest as a struct.");
-
-        if (not RemainingRange.empty()
-            and RemainingRange.begin()->Offset() != StartingOffset) {
-          revng_log(Log,
-                    "The remaining arguments do not start where they would "
-                    "be distributed (a hole in the stack), so they cannot be "
-                    "packed into a struct without changing the layout.");
-
-        } else {
-          model::StructDefinition RemainingArgs;
-          RemainingArgs.Size() = Stack.Size() - StartingOffset;
-          for (const auto &Field : RemainingRange) {
-            model::StructField Copy = Field;
-            revng_assert(Copy.Offset() >= StartingOffset);
-            Copy.Offset() -= StartingOffset;
-            RemainingArgs.Fields().emplace(std::move(Copy));
-          }
-
-          ArgumentProperties RemainingProperties = {
-            .Offset = StartingOffset,
-            .Size = RemainingArgs.Size(),
-            .Alignment = adjustedAlignment(RemainingArgs)
-          };
-
-          const auto &PAS = PreviousArgumentProperties;
-          if (canBeNext(Distributor, RemainingArgs, RemainingProperties, PAS)) {
-            revng_log(Log, "Struct for the remaining arguments worked.");
-            model::Argument &New = Result.emplace_back();
-            New.Index() = Distributor.ArgumentIndex - 1;
-
-            auto &RA = RemainingArgs;
-            New.Type() = Bucket.makeStructDefinition(std::move(RA)).second;
-
-            return Result;
-          }
-        }
-      } else {
-        if (StartingOffset != Stack.Size()) {
-          revng_log(Log,
-                    "WARNING: The struct ending point does not match the "
-                    "expected alignment ("
-                      << StartingOffset << " is expected, but " << Stack.Size()
-                      << " was found).\n"
-                      << "Note that this is not necessarily a problem on its "
-                         "own, but it might be an indication that we're "
-                         "mishandling something, so proceed with caution.");
-        }
-
-        // All good, all the arguments make sense!
-        return Result;
+        return std::move(Progress.Result);
       }
     }
+  } else {
+    if (StartingOffset != Stack.Size()) {
+      revng_log(Log,
+                "WARNING: The struct ending point does not match the "
+                "expected alignment ("
+                  << StartingOffset << " is expected, but " << Stack.Size()
+                  << " was found).\n"
+                  << "Note that this is not necessarily a problem on its "
+                     "own, but it might be an indication that we're "
+                     "mishandling something, so proceed with caution.");
+    }
 
-    // Reaching this far means that we couldn't do much and that our best bet is
-    // to try and use the entire stack struct as a single argument.
-    //
-    // Note that any distribution attempts we made before this should be
-    // discarded before we proceed. And the easiest way to do that is to restore
-    // the distributor from the backup created earlier.
-    std::swap(BackupDistributor, Distributor);
-    Result = {};
+    // All good, all the arguments make sense!
+    return std::move(Progress.Result);
   }
+
+  // Nothing we can do - report that the conversion failed.
+  return std::nullopt;
+}
+
+std::optional<llvm::SmallVector<model::Argument, 8>>
+TCC::trySingleStackArgument(const model::UpcastableType &StackStruct,
+                            ArgumentDistributor Distributor) {
+  const auto &Stack = StackStruct->toStruct();
 
   if (ABI.UnusedStackArgumentBytes()) {
     revng_log(Log,
@@ -733,7 +790,7 @@ TCC::tryConvertingStackArguments(const model::UpcastableType &StackStruct,
             "do.");
   model::Argument New;
   New.Type() = StackStruct.copy();
-  New.Index() = InitialIndexOffset;
+  New.Index() = Distributor.ArgumentIndex - 1;
 
   return { { New } };
 }
