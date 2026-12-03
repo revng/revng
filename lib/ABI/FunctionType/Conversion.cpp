@@ -101,6 +101,12 @@ promoteGenericToFloat(const model::Type &Type) {
   return model::PrimitiveType::makeFloat(Size);
 }
 
+struct ArgumentProperties {
+  uint64_t Offset = 0;
+  uint64_t Size = 0;
+  uint64_t Alignment = 0;
+};
+
 class ToCABIConverter {
 private:
   using RFT = const model::RawFunctionDefinition &;
@@ -417,12 +423,6 @@ TCC::tryConvertingRegisterArguments(RFTArguments Registers) {
     .Distributor = std::move(Distributor),
   };
 }
-
-struct ArgumentProperties {
-  uint64_t Offset = 0;
-  uint64_t Size = 0;
-  uint64_t Alignment = 0;
-};
 
 /// \note: if `Previous` is `std::nullopt`, it means this is the first argument.
 static bool verifyAlignment(const abi::Definition &ABI,
