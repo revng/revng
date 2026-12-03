@@ -43,6 +43,53 @@ static Logger AVILogger("avi");
 
 inline RunningStatistics AVICFEGSizeStatitistics("avi-cfeg-size");
 
+const ConstraintCandidatesCache::CandidatesSet &
+ConstraintCandidatesCache::get(Instruction *I, bool ZeroExtendConstraints) {
+  auto &&[It, IsNew] = Cache.try_emplace({ I, ZeroExtendConstraints });
+  CandidatesSet &Candidates = It->second;
+  if (not IsNew)
+    return Candidates;
+
+  Candidates.insert(I);
+
+  if (not ZeroExtendConstraints)
+    return Candidates;
+
+  // Steal constraints from trunc'd versions of this value and use the most
+  // accurate
+  for (User *U : I->users()) {
+    if (auto *Trunc = dyn_cast<TruncInst>(U)) {
+      Candidates.insert(Trunc);
+      for (User *U2 : Trunc->users()) {
+        if (auto *ZExt = dyn_cast<ZExtInst>(U2)) {
+          Candidates.insert(ZExt);
+        }
+      }
+    }
+  }
+
+  return Candidates;
+}
+
+AdvancedValueInfoMFI::AdvancedValueInfoMFI(LazyValueInfo &LVI,
+                                           DataFlowRangeAnalysis &DFRA,
+                                           const DominatorTree &DT,
+                                           Instruction *Context,
+                                           InstructionsSet &Instructions,
+                                           ConstraintCandidatesCache
+                                             &CandidatesCache,
+                                           bool ZeroExtendConstraints) :
+  LVI(LVI),
+  DFRA(DFRA),
+  DT(DT),
+  Context(Context),
+  Instructions(Instructions),
+  ZeroExtendConstraints(ZeroExtendConstraints) {
+
+  for (Instruction *I : Instructions)
+    Candidates[I] = &CandidatesCache.get(I, ZeroExtendConstraints);
+}
+
 AdvancedValueInfoMFI::LatticeElement
 AdvancedValueInfoMFI::combineValues(const LatticeElement &LHS,
                                     const LatticeElement &RHS) const {
@@ -90,24 +137,6 @@ AdvancedValueInfoMFI::applyTransferFunction(Label L,
     uint32_t BitWidth = I->getType()->getIntegerBitWidth();
     ConstantRangeSet Range(BitWidth, true);
 
-    SmallSet<Instruction *, 4> Candidates;
-    Candidates.insert(I);
-
-    if (ZeroExtendConstraints) {
-      // Steal constraints from trunc'd versions of this value and use the most
-      // accurate
-      for (User *U : I->users()) {
-        if (auto *Trunc = dyn_cast<TruncInst>(U)) {
-          Candidates.insert(Trunc);
-          for (User *U2 : Trunc->users()) {
-            if (auto *ZExt = dyn_cast<ZExtInst>(U2)) {
-              Candidates.insert(ZExt);
-            }
-          }
-        }
-      }
-    }
-
     if (AVILogger.isEnabled()) {
       AVILogger << "Considering constraints on " << getName(I);
       if (L->Destination != nullptr) {
@@ -120,7 +149,7 @@ AdvancedValueInfoMFI::applyTransferFunction(Label L,
     }
 
     LoggerIndent Indent(AVILogger);
-    for (Instruction *Candidate : Candidates) {
+    for (Instruction *Candidate : *Candidates.at(I)) {
       revng_log(AVILogger, "Considering " << getName(Candidate));
       LoggerIndent Indent(AVILogger);
       if (Candidate->getParent() != L->Source
@@ -206,6 +235,7 @@ runAVI(const DataFlowGraph &DFG,
        const llvm::DominatorTree &DT,
        llvm::LazyValueInfo &LVI,
        DataFlowRangeAnalysis &DFRA,
+       ConstraintCandidatesCache &CandidatesCache,
        bool ZeroExtendConstraints) {
   using namespace llvm;
 
@@ -309,6 +339,7 @@ runAVI(const DataFlowGraph &DFG,
                               DT,
                               Context,
                               Targets,
+                              CandidatesCache,
                               ZeroExtendConstraints);
 
   AdvancedValueInfoMFI::LatticeElement ExtremalValue;

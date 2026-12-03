@@ -24,6 +24,7 @@
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Mem2Reg.h"
+#include "llvm/Transforms/Utils/SimplifyCFGOptions.h"
 
 #include "revng/ABI/FunctionType/Layout.h"
 #include "revng/ADT/Ordering.h"
@@ -719,7 +720,14 @@ SummaryCallsBuilder RootAnalyzer::optimize(llvm::Function *OptimizedFunction,
     // instructions and have more accurate constraints.
     FPM.addPass(EarlyCSEPass(true));
 
-    FPM.addPass(SimplifyCFGPass());
+    // Do not preserve canonical loop forms: no loop pass runs after this point,
+    // and preserving them is very expensive on a large root function. To
+    // preserve them, SimplifyCFG looks up each block with multiple predecessors
+    // ending with an unconditional branch, and its successor, in the list of
+    // loop headers, with a linear search, at each iteration over the function.
+    // Due to the dispatcher, almost every jump target is a loop header.
+    SimplifyCFGOptions Options = SimplifyCFGOptions().needCanonicalLoops(false);
+    FPM.addPass(SimplifyCFGPass(Options));
 
     // Drop range metadata
     FPM.addPass(DropRangeMetadataPass());
