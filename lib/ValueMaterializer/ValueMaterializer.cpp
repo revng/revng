@@ -52,10 +52,13 @@ void ValueMaterializer::computeOracleConstraints() {
     break;
 
   case Oracle::LazyValueInfo:
-    for (DataFlowGraph::Node *Node : DataFlowGraph.nodes())
-      if (auto *I = dyn_cast<Instruction>(V))
-        if (I->getType()->isIntegerTy())
-          OracleConstraints[I] = LVI.getConstantRange(I, Context);
+    for (DataFlowGraph::Node *Node : DataFlowGraph.nodes()) {
+      Value *V = Node->Value;
+      if (not V->getType()->isIntegerTy() or isa<Constant>(V))
+        continue;
+      revng_assert(isa<Instruction>(V) or isa<Argument>(V));
+      OracleConstraints[V] = LVI.getConstantRange(V, Context);
+    }
     break;
 
   case Oracle::AdvancedValueInfo:
@@ -160,9 +163,9 @@ void ValueMaterializer::applyOracleResultsToDataFlowGraph() {
         revng_abort();
       }
       Node->OracleRange = ConstantRange(BitWidth, false);
-    } else if (auto *I = dyn_cast<Instruction>(V)) {
+    } else if (isa<Instruction>(V) or isa<Argument>(V)) {
       // Query the oracle
-      auto It = OracleConstraints.find(I);
+      auto It = OracleConstraints.find(V);
       if (It != OracleConstraints.end())
         Node->OracleRange = It->second;
     } else if (CE != nullptr
@@ -170,7 +173,7 @@ void ValueMaterializer::applyOracleResultsToDataFlowGraph() {
                     or CE->getOpcode() == Instruction::PtrToInt
                     or CE->getOpcode() == Instruction::Add)) {
       // Ignore
-    } else if (isa<GlobalVariable>(V) or isa<Argument>(V)) {
+    } else if (isa<GlobalVariable>(V)) {
       // Ignore
     } else {
       V->dump();

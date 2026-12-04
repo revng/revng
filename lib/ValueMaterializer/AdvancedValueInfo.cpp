@@ -85,9 +85,9 @@ AdvancedValueInfoMFI::applyTransferFunction(Label L,
 
   LatticeElement Result = E;
 
-  for (Instruction *I : Instructions) {
+  for (Value *V : Values) {
     if (AVILogger.isEnabled()) {
-      AVILogger << "Considering constraints on " << getName(I);
+      AVILogger << "Considering constraints on " << getName(V);
       if (L->Destination != nullptr) {
         AVILogger << " on " << getName(L->Source) << " -> "
                   << getName(L->Destination);
@@ -98,25 +98,29 @@ AdvancedValueInfoMFI::applyTransferFunction(Label L,
     }
 
     LoggerIndent Indent(AVILogger);
-    if (I->getParent() != L->Source and not DT.dominates(I, L->Source)) {
+    auto *ValueInstruction = dyn_cast<Instruction>(V);
+    revng_assert(ValueInstruction != nullptr or isa<Argument>(V));
+    if (ValueInstruction != nullptr
+        and ValueInstruction->getParent() != L->Source
+        and not DT.dominates(ValueInstruction, L->Source)) {
       revng_log(AVILogger,
-                "Skipping " << getName(I) << ": not dominated by "
+                "Skipping " << getName(V) << ": not dominated by "
                             << getName(L->Source));
       continue;
     }
 
-    ConstantRangeSet Range(I->getType()->getIntegerBitWidth(), true);
+    ConstantRangeSet Range(V->getType()->getIntegerBitWidth(), true);
     if (L->Destination != nullptr) {
       // TODO: extend DataFlowRangeAnalysis so we no longer need to rely on
       //       LVI too.
-      Range = LVI.getConstantRangeOnEdge(I, L->Source, L->Destination, Context);
+      Range = LVI.getConstantRangeOnEdge(V, L->Source, L->Destination, Context);
 
       auto *Branch = dyn_cast<BranchInst>(L->Source->getTerminator());
       if (Branch != nullptr and Branch->isConditional()) {
         BasicBlock *TrueBranch = Branch->getSuccessor(0);
         BasicBlock *FalseBranch = Branch->getSuccessor(1);
         if (TrueBranch != FalseBranch) {
-          if (auto MaybeRange = DFRA.visit(*Branch->getCondition(), *I)) {
+          if (auto MaybeRange = DFRA.visit(*Branch->getCondition(), *V)) {
             if (TrueBranch == L->Destination) {
               Range = Range & *MaybeRange;
             } else if (FalseBranch == L->Destination) {
@@ -126,20 +130,20 @@ AdvancedValueInfoMFI::applyTransferFunction(Label L,
         }
       }
     } else {
-      Range = LVI.getConstantRange(I, L->Source->getTerminator());
+      Range = LVI.getConstantRange(V, L->Source->getTerminator());
     }
 
     if (AVILogger.isEnabled()) {
-      AVILogger << "Range for " << getName(I) << ": ";
+      AVILogger << "Range for " << getName(V) << ": ";
       Range.dump(AVILogger);
       AVILogger << DoLog;
     }
 
-    auto It = Result.find(I);
+    auto It = Result.find(V);
     if (It != Result.end())
       It->second = It->second.intersectWith(Range);
     else
-      Result[I] = Range;
+      Result[V] = Range;
   }
 
   return Result;
@@ -150,12 +154,12 @@ void AdvancedValueInfoMFI::dump(GraphType CFEG, const ResultsMap &AllResults) {
   llvm::WriteGraph(&MFPGraph, "cfeg");
 }
 
-/// \p DFG the data flow graph containing the instructions we're interested
+/// \p DFG the data flow graph containing the values we're interested
 /// in. \p Context the position in the function for the current query.
-std::tuple<std::map<llvm::Instruction *, ConstantRangeSet>,
+std::tuple<std::map<llvm::Value *, ConstantRangeSet>,
            ControlFlowEdgesGraph,
            map<const ForwardNode<ControlFlowEdgesNode> *,
-               mfp::MFPResult<map<llvm::Instruction *, ConstantRangeSet>>>>
+               mfp::MFPResult<map<llvm::Value *, ConstantRangeSet>>>>
 runAVI(const DataFlowGraph &DFG,
        llvm::Instruction *Context,
        const llvm::DominatorTree &DT,
@@ -164,36 +168,31 @@ runAVI(const DataFlowGraph &DFG,
   using namespace llvm;
 
   //
-  // Identify nodes from the root of the DFG to all the instructions in the
-  // DFG
+  // Identify the integer values to track in the DFG
   //
 
   SmallPtrSet<BasicBlock *, 4> Whitelist;
 
   BasicBlock *ContextBB = Context->getParent();
-  SmallPtrSet<llvm::Instruction *, 8> Targets;
+  SmallPtrSet<llvm::Value *, 8> Targets;
 
-  // Identify all the instructions in the DFG
+  // Identify integer instructions and arguments in the DFG
   for (const DataFlowGraph::Node *Node : post_order(&DFG)) {
-    Value *Value = Node->Value;
+    Value *V = Node->Value;
 
     // LVI can only work on integer types
-    if (not Value->getType()->isIntegerTy())
+    if (not V->getType()->isIntegerTy() or isa<Constant>(V))
       continue;
 
-    if (auto *I = dyn_cast<Instruction>(Value)) {
-      // Register instruction to be tracked
-      Targets.insert(I);
-    }
+    revng_assert(isa<Instruction>(V) or isa<Argument>(V));
+    Targets.insert(V);
   }
 
   if (Targets.size() == 0) {
-    return {
-      std::map<llvm::Instruction *, ConstantRangeSet>{},
-      ControlFlowEdgesGraph(),
-      map<const ForwardNode<ControlFlowEdgesNode> *,
-          mfp::MFPResult<map<llvm::Instruction *, ConstantRangeSet>>>{}
-    };
+    return { std::map<llvm::Value *, ConstantRangeSet>{},
+             ControlFlowEdgesGraph(),
+             map<const ForwardNode<ControlFlowEdgesNode> *,
+                 mfp::MFPResult<map<llvm::Value *, ConstantRangeSet>>>{} };
   }
 
   //
@@ -201,10 +200,16 @@ runAVI(const DataFlowGraph &DFG,
   //
   SmallPtrSet<BasicBlock *, 4> DFGEntryPoints;
 
-  // Collect in a set all the blocks of the target instructions
+  // Arguments are available from entry; instructions from their own blocks.
   SmallVector<BasicBlock *> InstructionBlocks;
-  for (Instruction *I : Targets)
-    InstructionBlocks.push_back(I->getParent());
+  for (Value *V : Targets) {
+    if (auto *I = dyn_cast<Instruction>(V)) {
+      InstructionBlocks.push_back(I->getParent());
+    } else {
+      revng_assert(isa<Argument>(V));
+      InstructionBlocks.push_back(&Context->getFunction()->getEntryBlock());
+    }
+  }
 
   // Ensure we start from nodes dominating others
   llvm::sort(InstructionBlocks, [&DT](BasicBlock *LHS, BasicBlock *RHS) {
@@ -239,7 +244,14 @@ runAVI(const DataFlowGraph &DFG,
   // Create the subgraph of the CFG containing Whitelist
   //
   auto CFEG = ControlFlowEdgesGraph::fromNodeSet(NodeSet);
-  CFEG.setInterestingInstructions(Targets);
+  ControlFlowEdgesGraph::InstructionSet Interesting;
+  for (Value *V : Targets) {
+    if (auto *I = dyn_cast<Instruction>(V))
+      Interesting.insert(I);
+    else
+      revng_assert(isa<Argument>(V));
+  }
+  CFEG.setInterestingInstructions(Interesting);
 
   revng_log(ValueMaterializerLogger,
             "The CFG subset we're interested in has " << CFEG.size()
@@ -261,8 +273,8 @@ runAVI(const DataFlowGraph &DFG,
   AdvancedValueInfoMFI AVIMFI(LVI, DFRA, DT, Context, Targets);
 
   AdvancedValueInfoMFI::LatticeElement ExtremalValue;
-  for (Instruction *I : Targets)
-    ExtremalValue[I] = ConstantRangeSet(I->getType()->getIntegerBitWidth(),
+  for (Value *V : Targets)
+    ExtremalValue[V] = ConstantRangeSet(V->getType()->getIntegerBitWidth(),
                                         true);
 
   mfp::MFPConfiguration<AdvancedValueInfoMFI> Configuration{
@@ -300,7 +312,7 @@ runAVI(const DataFlowGraph &DFG,
 template<>
 void mfp::dump(llvm::raw_ostream &Stream,
                unsigned Indent,
-               const std::map<llvm::Instruction *, ConstantRangeSet> &Element) {
+               const std::map<llvm::Value *, ConstantRangeSet> &Element) {
   for (const auto &[I, Range] : Element) {
     for (unsigned I = 0; I < Indent; ++I)
       Stream << "  ";

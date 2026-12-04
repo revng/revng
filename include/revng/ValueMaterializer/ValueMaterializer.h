@@ -37,7 +37,7 @@ inline RunningStatistics DFGSizeStatitistics("vm-dfg-size");
 
 class ValueMaterializer {
 private:
-  using ConstraintsMap = std::map<llvm::Instruction *, ConstantRangeSet>;
+  using ConstraintsMap = std::map<llvm::Value *, ConstantRangeSet>;
 
 private:
   //
@@ -58,7 +58,7 @@ private:
   DataFlowGraph DataFlowGraph;
   ConstraintsMap OracleConstraints;
   std::map<const ForwardNode<ControlFlowEdgesNode> *,
-           mfp::MFPResult<std::map<llvm::Instruction *, ConstantRangeSet>>>
+           mfp::MFPResult<std::map<llvm::Value *, ConstantRangeSet>>>
     MFIResults;
   std::optional<MaterializedValues> Values;
   ControlFlowEdgesGraph CFEG;
