@@ -13,6 +13,7 @@
 
 #include "revng/ADT/FilteredGraphTraits.h"
 #include "revng/DataLayoutAnalysis/DLATypeSystem.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 
 #include "DLAStep.h"
@@ -183,14 +184,14 @@ static bool collapseInstanceAtOffset0SCC(LayoutTypeSystem &TS) {
 
 bool CollapseEqualitySCC::runOnTypeSystem(LayoutTypeSystem &TS) {
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyConsistency());
 
   revng_log(LogVerbose, "#### Collapsing Equality SCC: ... ");
   bool Changed = collapseEqualitySCC(TS);
   revng_log(LogVerbose, "#### Collapsing Equality SCC: Done!");
 
-  if (VerifyLog.isEnabled()) {
+  if (ExpensiveChecks) {
     revng_assert(TS.verifyConsistency());
     revng_assert(TS.verifyNoEquality());
   }
@@ -201,7 +202,7 @@ bool CollapseEqualitySCC::runOnTypeSystem(LayoutTypeSystem &TS) {
 bool CollapseInstanceAtOffset0SCC::runOnTypeSystem(LayoutTypeSystem &TS) {
   Task T(2, "runOnTypeSystem");
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyConsistency());
 
   T.advance("collapseInstanceAtOffset0SCC");
@@ -209,7 +210,7 @@ bool CollapseInstanceAtOffset0SCC::runOnTypeSystem(LayoutTypeSystem &TS) {
   bool Changed = collapseInstanceAtOffset0SCC(TS);
   revng_log(LogVerbose, "#### Collapsing Instance-at-offset-0 SCC: Done!");
 
-  if (VerifyLog.isEnabled()) {
+  if (ExpensiveChecks) {
     revng_assert(TS.verifyConsistency());
     revng_assert(TS.verifyInstanceAtOffset0DAG());
   }
@@ -217,7 +218,7 @@ bool CollapseInstanceAtOffset0SCC::runOnTypeSystem(LayoutTypeSystem &TS) {
   T.advance("removeInstanceBackedgesFromInstanceAtOffset0Loops");
   Changed |= removeInstanceBackedgesFromInstanceAtOffset0Loops(TS);
 
-  if (VerifyLog.isEnabled()) {
+  if (ExpensiveChecks) {
     revng_assert(TS.verifyConsistency());
     revng_assert(TS.verifyInstanceAtOffset0DAG());
     revng_assert(TS.verifyInstanceDAG());

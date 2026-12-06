@@ -18,6 +18,7 @@
 
 #include "revng/DataLayoutAnalysis/DLATypeSystem.h"
 #include "revng/Support/Assert.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 
 #include "DLAStep.h"
@@ -333,7 +334,7 @@ mergeIfTopologicallyEq(LayoutTypeSystem &TS,
     }
   }
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   // The root of Subtree1 should always be preserved
@@ -353,7 +354,7 @@ static auto getSuccEdgesToChild(LTSN *Parent, LTSN *Child) {
 
 bool DeduplicateFields::runOnTypeSystem(LayoutTypeSystem &TS) {
   bool TypeSystemChanged = false;
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   llvm::SmallPtrSet<LTSN *, 16> VisitedNodes;
@@ -578,7 +579,7 @@ bool DeduplicateFields::runOnTypeSystem(LayoutTypeSystem &TS) {
     }
   }
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   return TypeSystemChanged;

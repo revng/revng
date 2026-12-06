@@ -182,5 +182,5 @@ macro(revng_add_test)
   set_tests_properties(
     "${REVNG_TEST_NAME}"
     PROPERTIES ENVIRONMENT
-               "REVNG_OPTIONS=--debug-log=verify $ENV{REVNG_OPTIONS}")
+               "REVNG_OPTIONS=--expensive-checks $ENV{REVNG_OPTIONS}")
 endmacro()

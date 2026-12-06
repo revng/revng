@@ -2,13 +2,15 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include "revng/Support/CommandLine.h"
+
 #include "DLAStep.h"
 #include "FieldSizeComputation.h"
 
 namespace dla {
 
 bool DecomposeStridedEdges::runOnTypeSystem(LayoutTypeSystem &TS) {
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   bool Changed = false;
@@ -86,7 +88,7 @@ bool DecomposeStridedEdges::runOnTypeSystem(LayoutTypeSystem &TS) {
     }
   }
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   return Changed;

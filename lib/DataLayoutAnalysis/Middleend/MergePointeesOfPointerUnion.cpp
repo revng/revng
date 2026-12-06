@@ -17,6 +17,7 @@
 #include "revng/ADT/GenericGraph.h"
 #include "revng/ADT/RecursiveCoroutine.h"
 #include "revng/DataLayoutAnalysis/DLATypeSystem.h"
+#include "revng/Support/CommandLine.h"
 
 #include "DLAStep.h"
 
@@ -73,7 +74,7 @@ bool MergePointeesOfPointerUnion::runOnTypeSystem(LayoutTypeSystem &TS) {
   revng_log(Log, "MergePointeesOfPointerUnion");
   LoggerIndent StepIndent{ Log };
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG() and TS.verifyLeafs());
 
   // Initialize a vector of nodes before iterating.

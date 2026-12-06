@@ -4,6 +4,7 @@
 
 #include "llvm/ADT/PostOrderIterator.h"
 
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 
 #include "DLAStep.h"
@@ -52,7 +53,7 @@ static bool hasValidStrides(const LayoutTypeSystemNode::Link &Edge) {
 bool RemoveInvalidStrideEdges::runOnTypeSystem(LayoutTypeSystem &TS) {
   bool Changed = false;
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   std::set<const LayoutTypeSystemNode *> Visited;
@@ -125,7 +126,7 @@ bool RemoveInvalidStrideEdges::runOnTypeSystem(LayoutTypeSystem &TS) {
     }
   }
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   return Changed;

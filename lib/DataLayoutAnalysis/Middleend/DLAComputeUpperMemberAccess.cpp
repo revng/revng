@@ -13,6 +13,7 @@
 #include "revng/ADT/FilteredGraphTraits.h"
 #include "revng/DataLayoutAnalysis/DLATypeSystem.h"
 #include "revng/Support/Assert.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 
 #include "DLAStep.h"
@@ -31,7 +32,7 @@ using ConstNonPointerFilterT = EdgeFilteredGraph<const LTSN *,
                                                  isNotPointerEdge>;
 
 bool ComputeUpperMemberAccesses::runOnTypeSystem(LayoutTypeSystem &TS) {
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
   bool Changed = false;
 

@@ -30,6 +30,7 @@
 #include "revng/Model/FunctionTags.h"
 #include "revng/Model/ProgramCounterHandler.h"
 #include "revng/Support/BlockType.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/IRHelpers.h"
 #include "revng/Support/NewPC.h"
 #include "revng/Support/StringOperations.h"
@@ -409,12 +410,12 @@ ValueSet findPhiTreeLeaves(Value *Root) {
   return Result;
 }
 void revng::verify(const llvm::Module *M) {
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     forceVerify(M);
 }
 
 void revng::verify(const llvm::Function *F) {
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     forceVerify(F);
 }
 

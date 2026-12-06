@@ -11,6 +11,7 @@
 #include "revng/RestructureCFG/ScopeGraphAlgorithms.h"
 #include "revng/RestructureCFG/ScopeGraphGraphTraits.h"
 #include "revng/RestructureCFG/ScopeGraphUtils.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 #include "revng/Support/GraphAlgorithms.h"
 
@@ -110,7 +111,7 @@ public:
 
     // We verify that the `ScopeGraph` has not blocks disconnected from the
     // entry block
-    if (VerifyLog.isEnabled()) {
+    if (ExpensiveChecks) {
       revng_assert(not hasUnreachableBlocks(&F));
     }
 

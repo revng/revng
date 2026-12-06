@@ -7,6 +7,7 @@
 
 #include "revng/DataLayoutAnalysis/DLATypeSystem.h"
 #include "revng/Support/Assert.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 
 #include "DLAStep.h"
@@ -118,7 +119,7 @@ bool CollapseSingleChild::collapseSingle(LayoutTypeSystem &TS,
 
 bool CollapseSingleChild::runOnTypeSystem(LayoutTypeSystem &TS) {
   bool Changed = false;
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   for (LTSN *Node : llvm::nodes(&TS)) {
@@ -126,7 +127,7 @@ bool CollapseSingleChild::runOnTypeSystem(LayoutTypeSystem &TS) {
     Changed |= collapseSingle(TS, Node);
   }
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   return Changed;
