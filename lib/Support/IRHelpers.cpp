@@ -720,7 +720,9 @@ struct FunctionsMetadata {
     M.eraseNamedMetadata(M.getNamedMetadata(MetadataName));
   }
 
-  static void backup(llvm::Module &M) {
+  /// Back up the metadata of \p Functions, functions of \p M
+  template<typename RangeT>
+  static void backup(llvm::Module &M, const RangeT &Functions) {
     using namespace llvm;
 
     LLVMContext &Context = M.getContext();
@@ -733,7 +735,7 @@ struct FunctionsMetadata {
     SmallVector<StringRef> MDKindNames;
     M.getMDKindNames(MDKindNames);
 
-    for (Function &F : M) {
+    for (const Function &F : Functions) {
       // Ignore unnamed functions
       if (F.getName().empty())
         continue;
@@ -807,35 +809,47 @@ struct FunctionsMetadata {
 };
 
 std::unique_ptr<llvm::Module>
-cloneFiltered(llvm::Module &Module, std::set<const llvm::Function *> &ToClone) {
-  const auto Filter = [&ToClone](const auto &GlobalSym) {
-    if (not llvm::isa<llvm::Function>(GlobalSym))
-      return CloneAction::Clone;
-
-    const auto &F = llvm::cast<llvm::Function>(GlobalSym);
-    return ToClone.contains(F) ? CloneAction::Clone :
-                                 CloneAction::MakeDeclaration;
-  };
-
-  return cloneFiltered(Module, Filter);
-}
-
-std::unique_ptr<llvm::Module>
-cloneFiltered(llvm::Module &Module,
-              llvm::function_ref<llvm::CloneAction(const llvm::GlobalValue *)>
-                Action) {
+cloneSubset(llvm::Module &Module,
+            llvm::ArrayRef<const llvm::GlobalValue *> Globals,
+            llvm::function_ref<bool(const llvm::GlobalValue *)>
+              ShouldCloneDefinition) {
   llvm::ValueToValueMapTy Map;
 
-  FunctionsMetadata::backup(Module);
+  // `restore` only applies the backup to the functions that are in the clone,
+  // i.e., the functions in Globals: back up those only
+  llvm::SmallVector<const llvm::Function *, 16> Functions;
+  for (const llvm::GlobalValue *GV : Globals)
+    if (auto *F = llvm::dyn_cast<llvm::Function>(GV))
+      Functions.push_back(F);
+  FunctionsMetadata::backup(Module, llvm::make_pointee_range(Functions));
 
   revng::verify(&Module);
-  auto Cloned = llvm::CloneModule(Module, Map, Action);
+  auto Cloned = llvm::CloneModuleSubset(Module,
+                                        Map,
+                                        Globals,
+                                        ShouldCloneDefinition);
 
   FunctionsMetadata::restore(*Cloned.get());
   FunctionsMetadata::dropBackup(Module);
   FunctionsMetadata::dropBackup(*Cloned.get());
 
   return Cloned;
+}
+
+std::unique_ptr<llvm::Module>
+cloneFiltered(llvm::Module &Module, std::set<const llvm::Function *> &ToClone) {
+  // Clone all the global values, in module order, except for the bodies of
+  // the functions not in ToClone
+  std::vector<const llvm::GlobalValue *> Globals;
+  for (const llvm::GlobalValue &GV : Module.global_values())
+    Globals.push_back(&GV);
+
+  auto ShouldCloneDefinition = [&ToClone](const llvm::GlobalValue *GV) {
+    auto *F = llvm::dyn_cast<llvm::Function>(GV);
+    return F == nullptr or ToClone.contains(F);
+  };
+
+  return cloneSubset(Module, Globals, ShouldCloneDefinition);
 }
 
 void writeBitcode(const llvm::Module &Module,
