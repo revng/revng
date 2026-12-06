@@ -4,8 +4,9 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
-#include <set>
+#include <concepts>
 
+#include "revng/ADT/Concepts.h"
 #include "revng/TupleTree/TupleTreePath.h"
 
 /// Struct returned by Tracking::collect.
@@ -20,6 +21,10 @@ struct ReadFields {
   llvm::SmallVector<TupleTreePath> Read;
   llvm::SmallVector<TupleTreePath> ExactVectors;
 
+public:
+  void read(const TupleTreePath &Path) { Read.push_back(Path); }
+  void exact(const TupleTreePath &Path) { ExactVectors.push_back(Path); }
+
   void deduplicate() {
     llvm::sort(Read);
     Read.erase(std::unique(Read.begin(), Read.end()), Read.end());
@@ -31,9 +36,22 @@ struct ReadFields {
 
 namespace revng {
 
+template<typename T>
+concept TrackedTupleTree = TupleSizeCompatible<T>
+                           and requires { requires T::HasTracking; };
+
+template<typename T>
+concept TrackingCollector = requires(T &Collector, const TupleTreePath &Path) {
+  { Collector.read(Path) } -> std::same_as<void>;
+  { Collector.exact(Path) } -> std::same_as<void>;
+};
+
 struct Tracking {
   template<typename M>
   static ReadFields collect(const M &LHS);
+
+  template<TrackedTupleTree M, TrackingCollector Collector>
+  static void collect(const M &LHS, Collector &Info);
 
   template<typename M>
   static void clearAndResume(const M &LHS);
