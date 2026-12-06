@@ -9,6 +9,7 @@
 #include "nanobind/stl/pair.h"
 #include "nanobind/stl/set.h"
 #include "nanobind/stl/string.h"
+#include "nanobind/stl/tuple.h"
 #include "nanobind/stl/vector.h"
 
 #include "llvm/Support/Signals.h"
@@ -246,6 +247,7 @@ NB_MODULE(_pipebox, m) {
            return Handle.diff(*nanobind::cast<Model *>(Other));
          })
     .def("children", &Model::children)
+    .def("binaries", &Model::binaries)
     .def("aliases", &Model::aliases)
     .def("resolve_alias", &Model::resolveAlias)
     .def("clone", &Model::clone)

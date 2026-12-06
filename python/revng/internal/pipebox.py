@@ -6,9 +6,9 @@ import inspect
 import signal
 import tarfile
 from io import BytesIO
+from typing import Any
 
 from revng.internal.support import import_pipebox
-from revng.model import Binary  # type: ignore[attr-defined]
 from revng.pypeline.analysis import Analysis
 from revng.pypeline.container import Configuration, Container
 from revng.pypeline.model import ReadOnlyModel
@@ -95,16 +95,16 @@ class ImportFiles(Pipe):
         )
 
     def _get_file_requests(self, model: ReadOnlyModel):
-        # TODO: add facilities to `model` that avoid having to serialize the
-        # whole thing. Right now we need to serialize the entire model and load
-        # it in the python wrapper to be able to access the `/Binaries` list.
-        model_obj = Binary.deserialize(model.serialize().decode())
+        # Read `/Binaries` straight from the C++ model: deserializing the whole
+        # model and loading it into Python would take minutes on a large model,
+        # only to read a few fields.
+        inner: Any = model.downcast()
 
         indexes: list[int] = []
         requests: list[FileRequest] = []
-        for binary in model_obj.Binaries:
-            indexes.append(binary.Index)
-            requests.append(FileRequest(binary.Hash, binary.CanonicalPath, binary.Size))
+        for index, hash_, canonical_path, size in inner.binaries():
+            indexes.append(index)
+            requests.append(FileRequest(hash_, canonical_path, size))
 
         return (indexes, requests)
 
