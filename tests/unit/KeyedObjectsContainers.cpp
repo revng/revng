@@ -6,6 +6,10 @@
 
 #define BOOST_TEST_MODULE KeyedObjectsContainers
 bool init_unit_test();
+#include <algorithm>
+#include <functional>
+#include <vector>
+
 #include "boost/test/unit_test.hpp"
 
 #include "revng/ADT/MutableSet.h"
@@ -142,6 +146,32 @@ void testSet() {
   revng_check(Set[0x1000].value() == 0x2222);
   revng_check(Set[0x1100].value() == 0x2222);
   revng_check(Set[0x900].value() == 0x3333);
+
+  // Test batches whose elements all come after the existing ones, including
+  // the same key twice (the last one wins), and an empty batch
+  {
+    size_t SizeBefore = Set.size();
+    {
+      auto Inserter = Set.batch_insert_or_assign();
+      Inserter.insert_or_assign({ 0x5000, 0x1 });
+      Inserter.insert_or_assign({ 0x4000, 0x2 });
+      Inserter.insert_or_assign({ 0x5000, 0x3 });
+    }
+    {
+      auto Inserter = Set.batch_insert();
+      Inserter.insert({ 0x6000, 0x4 });
+    }
+    { auto Inserter = Set.batch_insert(); }
+    revng_check(Set.size() == SizeBefore + 3);
+
+    std::vector<uint64_t> Keys;
+    for (const Element &SE : Set)
+      Keys.push_back(SE.key());
+    revng_check(std::is_sorted(Keys.begin(), Keys.end()));
+    revng_check(Set.find(0x4000)->value() == 0x2);
+    revng_check(Set.find(0x5000)->value() == 0x3);
+    revng_check(Set.find(0x6000)->value() == 0x4);
+  }
 
   // Test clear
   Set.clear();

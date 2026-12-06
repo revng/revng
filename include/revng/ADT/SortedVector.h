@@ -4,6 +4,9 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include <algorithm>
+#include <iterator>
+
 #include "llvm/ADT/STLExtras.h"
 
 #include "revng/ADT/KeyedObjectContainer.h"
@@ -330,9 +333,13 @@ public:
   class BatchInserterBase {
   private:
     SortedVector *SV = nullptr;
+    /// The size of the vector when the batch started: the elements before
+    /// this index are the original, sorted, ones
+    size_t SortedPrefix = 0;
 
   public:
-    BatchInserterBase(SortedVector &SV) : SV(&SV) {
+    BatchInserterBase(SortedVector &SV) :
+      SV(&SV), SortedPrefix(SV.TheVector.size()) {
       revng_assert(not SV.BatchInsertInProgress);
       SV.BatchInsertInProgress = true;
     }
@@ -342,11 +349,13 @@ public:
 
     BatchInserterBase(BatchInserterBase &&Other) {
       SV = Other.SV;
+      SortedPrefix = Other.SortedPrefix;
       Other.SV = nullptr;
     }
 
     BatchInserterBase &operator=(BatchInserterBase &&Other) {
       SV = Other.SV;
+      SortedPrefix = Other.SortedPrefix;
       Other.SV = nullptr;
     }
 
@@ -355,7 +364,7 @@ public:
     void commit() {
       if (SV != nullptr && SV->BatchInsertInProgress) {
         SV->BatchInsertInProgress = false;
-        SV->sort<EnsureUnique>();
+        SV->sortAppended<EnsureUnique>(SortedPrefix);
       }
     }
 
@@ -437,6 +446,54 @@ private:
 
   static bool keysEqual(const key_type &LHS, const key_type &RHS) {
     return not compareKeys(LHS, RHS) and not compareKeys(RHS, LHS);
+  }
+
+  /// Restores the invariants after elements have been appended to a sorted
+  /// vector of \p SortedPrefix elements, with the same result as `sort`, but
+  /// in time proportional to the number of appended elements when they all
+  /// come after the original ones (e.g., new, increasing, IDs), and linear
+  /// otherwise, rather than in O(n log n) time.
+  template<bool EnsureUnique>
+  void sortAppended(size_t SortedPrefix) {
+    revng_assert(SortedPrefix <= TheVector.size());
+    auto Middle = begin() + SortedPrefix;
+
+    if (Middle == end())
+      return;
+
+    if constexpr (EnsureUnique)
+      std::sort(Middle, end(), compareElements);
+    else
+      std::stable_sort(Middle, end(), compareElements);
+
+    // If they all come after the original elements, only the appended ones
+    // can contain duplicates; otherwise, merge them in. `std::inplace_merge` is
+    // stable: equal elements end up original first, then in insertion order.
+    auto First = Middle;
+
+    // If the vector was previously empty, nothing more needs to be done.
+    if (Middle != begin()) {
+
+      // If all new elements are placed after the original elements, nothing
+      // more needs to be done. Otherwise, the new elements are mmerged into the
+      // sequence of original elements.
+      if (compareElements(*std::prev(Middle), *Middle)) {
+        First = Middle;
+      } else {
+        // `std::inplace_merge` is stable. Equal elements are merged original
+        // first, then new ones in insertion order.
+        std::inplace_merge(begin(), Middle, end(), compareElements);
+        First = begin();
+      }
+    }
+
+    if constexpr (EnsureUnique) {
+      revng_check(std::adjacent_find(First, end(), elementsEqual) == end(),
+                  "Multiples of the same element in a `SortedVector`.");
+    } else {
+      auto NewEnd = unique_last(First, end(), elementsEqual);
+      TheVector.erase(NewEnd, end());
+    }
   }
 
   template<bool EnsureUnique>
