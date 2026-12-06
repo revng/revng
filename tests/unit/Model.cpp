@@ -660,6 +660,12 @@ BOOST_AUTO_TEST_CASE(ModelErrors) {
   llvm::consumeError(std::move(Error));
 }
 
+static_assert(revng::TrackedTupleTree<model::Binary>);
+static_assert(not revng::TrackedTupleTree<int>);
+static_assert(not revng::TrackedTupleTree<std::tuple<int>>);
+static_assert(revng::TrackingCollector<ReadFields>);
+static_assert(not revng::TrackingCollector<int>);
+
 BOOST_AUTO_TEST_CASE(CollectReadFieldsShouldCompile) {
   model::Binary Model;
   revng::Tracking::collect(Model);

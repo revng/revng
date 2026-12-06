@@ -65,14 +65,14 @@ struct TrackingImpl {
   // #define RECURSIVE_COLLECT_TUPLE
 
 #ifdef RECURSIVE_COLLECT_TUPLE
-  template<typename M, size_t I = 0, typename T>
+  template<typename M, size_t I = 0, typename T, TrackingCollector Collector>
   static void
-  collectTuple(const T &LHS, TupleTreePath &Stack, ReadFields &Info) {
+  collectTuple(const T &LHS, TupleTreePath &Stack, Collector &Info) {
     if constexpr (I < std::tuple_size_v<T>) {
 
       Stack.push_back(size_t(I));
       if (LHS.template getTracker<I>().isSet()) {
-        Info.Read.push_back(Stack);
+        Info.read(Stack);
       }
       collectImpl<M>(LHS.template untrackedGet<I>(), Stack, Info);
       Stack.pop_back();
@@ -83,8 +83,10 @@ struct TrackingImpl {
   }
 #endif
 
-  template<typename M, StrictSpecializationOf<UpcastablePointer> T>
-  static void collectImpl(const T &UP, TupleTreePath &Stack, ReadFields &Info) {
+  template<typename M,
+           StrictSpecializationOf<UpcastablePointer> T,
+           TrackingCollector Collector>
+  static void collectImpl(const T &UP, TupleTreePath &Stack, Collector &Info) {
     if (!UP.isEmpty()) {
       auto KindTrackingSuspender = UP.get()->KindTracker.suspend();
       UP.upcast([&](auto &Upcasted) {
@@ -99,40 +101,37 @@ struct TrackingImpl {
   }
 
 #ifdef RECURSIVE_COLLECT_TUPLE
-  template<typename M, TupleSizeCompatible T>
-  static void
-  collectImpl(const T &LHS, TupleTreePath &Stack, ReadFields &Info) {
+  template<typename M, TupleSizeCompatible T, TrackingCollector Collector>
+  static void collectImpl(const T &LHS, TupleTreePath &Stack, Collector &Info) {
     collectTuple<M>(LHS, Stack, Info);
   }
 
 #else
   // collectImpl remains unchanged
-  template<typename M, TupleSizeCompatible T>
-  static void
-  collectImpl(const T &LHS, TupleTreePath &Stack, ReadFields &Info) {
+  template<typename M, TupleSizeCompatible T, TrackingCollector Collector>
+  static void collectImpl(const T &LHS, TupleTreePath &Stack, Collector &Info) {
     collectTuple<M>(LHS, Stack, Info);
   }
 
   // Helper function with index sequence
-  template<typename M, typename T, size_t... Is>
+  template<typename M, typename T, TrackingCollector Collector, size_t... Is>
   static void collectTupleImpl(const T &LHS,
                                TupleTreePath &Stack,
-                               ReadFields &Info,
+                               Collector &Info,
                                std::index_sequence<Is...>) {
     // Use a fold expression to process each index
     (...,
      (Stack.push_back(Is),
-      (LHS.template getTracker<Is>().isSet() ?
-         (Info.Read.push_back(Stack), void()) :
-         void()),
+      (LHS.template getTracker<Is>().isSet() ? (Info.read(Stack), void()) :
+                                               void()),
       collectImpl<M>(LHS.template untrackedGet<Is>(), Stack, Info),
       Stack.pop_back()));
   }
 
   // Main function using index sequence
-  template<typename M, typename T>
+  template<typename M, typename T, TrackingCollector Collector>
   static void
-  collectTuple(const T &LHS, TupleTreePath &Stack, ReadFields &Info) {
+  collectTuple(const T &LHS, TupleTreePath &Stack, Collector &Info) {
     collectTupleImpl<M>(LHS,
                         Stack,
                         Info,
@@ -140,17 +139,16 @@ struct TrackingImpl {
   }
 #endif
 
-  template<typename M, revng::SetOrKOC T>
-  static void
-  collectImpl(const T &LHS, TupleTreePath &Stack, ReadFields &Info) {
+  template<typename M, revng::SetOrKOC T, TrackingCollector Collector>
+  static void collectImpl(const T &LHS, TupleTreePath &Stack, Collector &Info) {
     typename T::TrackingResult TrackingResult = LHS.getTrackingResult();
     if (TrackingResult.Exact)
-      Info.ExactVectors.push_back(Stack);
+      Info.exact(Stack);
 
     using KeyType = std::remove_cv_t<typename T::key_type>;
     for (KeyType Key : TrackingResult.InspectedKeys) {
       Stack.push_back(Key);
-      Info.Read.push_back(Stack);
+      Info.read(Stack);
       Stack.pop_back();
     }
     for (auto &LHSElement : LHS.Content) {
@@ -167,9 +165,9 @@ struct TrackingImpl {
     }
   }
 
-  template<typename M, NotTupleTreeCompatible T>
-  static void
-  collectImpl(const T &LHS, TupleTreePath &Stack, ReadFields &Info) {}
+  template<typename M, NotTupleTreeCompatible T, TrackingCollector Collector>
+  static void collectImpl(const T &LHS, TupleTreePath &Stack, Collector &Info) {
+  }
 
   template<typename M, typename Visitor, size_t I = 0, typename T>
   static void visitTuple(const T &LHS) {
@@ -212,13 +210,18 @@ struct TrackingImpl {
 
 template<typename M>
 ReadFields Tracking::collect(const M &LHS) {
-  stop(LHS);
-  TupleTreePath Stack;
   ReadFields Info;
-  TrackingImpl::collectImpl<M>(LHS, Stack, Info);
-  clearAndResume(LHS);
+  collect(LHS, Info);
   Info.deduplicate();
   return Info;
+}
+
+template<TrackedTupleTree M, TrackingCollector Collector>
+void Tracking::collect(const M &LHS, Collector &Info) {
+  stop(LHS);
+  TupleTreePath Stack;
+  TrackingImpl::collectImpl<M>(LHS, Stack, Info);
+  clearAndResume(LHS);
 }
 
 template<typename M>
