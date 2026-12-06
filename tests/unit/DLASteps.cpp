@@ -8,6 +8,7 @@ bool init_unit_test();
 #include "boost/test/unit_test.hpp"
 
 #include "revng/DataLayoutAnalysis/DLATypeSystem.h"
+#include "revng/Support/CommandLine.h"
 
 #include "lib/DataLayoutAnalysis/Middleend/DLAStep.h"
 
@@ -19,7 +20,7 @@ using namespace dla;
 template<typename StepT>
 static void runStep(LayoutTypeSystem &TS) {
   // Enable expensive checks
-  VerifyLog.enable();
+  ExpensiveChecks = true;
 
   // Run Step
   dla::StepManager SM;
@@ -558,7 +559,7 @@ BOOST_AUTO_TEST_CASE(ComputeNonInterferingComponents_basic) {
   LTSN *UnionNode = addInstanceAtOffset(TS, Root2, 0U, 8U);
 
   // Run step
-  VerifyLog.enable();
+  ExpensiveChecks = true;
   dla::StepManager SM;
   revng_check(SM.addStep<CollapseEqualitySCC>());
   revng_check(SM.addStep<CollapseInstanceAtOffset0SCC>());
@@ -629,7 +630,7 @@ BOOST_AUTO_TEST_CASE(DeduplicateFields_basic) {
   LTSN *Node4 = addInstanceAtOffset(TS, Node2, /*offset=*/4, /*size=*/4);
 
   // Run steps
-  VerifyLog.enable();
+  ExpensiveChecks = true;
   dla::StepManager SM;
   revng_check(SM.addStep<CollapseEqualitySCC>());
   revng_check(SM.addStep<CollapseInstanceAtOffset0SCC>());
@@ -680,7 +681,7 @@ BOOST_AUTO_TEST_CASE(DeduplicateFields_diamond) {
   TS.addInstanceLink(NodeG, NodeI, std::move(OE2));
 
   // Run steps
-  VerifyLog.enable();
+  ExpensiveChecks = true;
   dla::StepManager SM;
   revng_check(SM.addStep<CollapseEqualitySCC>());
   revng_check(SM.addStep<CollapseInstanceAtOffset0SCC>());
@@ -723,7 +724,7 @@ BOOST_AUTO_TEST_CASE(DeduplicateFields_commonNodeSymmetric) {
   TS.addInstanceLink(NodeA1, NodeB, std::move(OE));
 
   // Run steps
-  VerifyLog.enable();
+  ExpensiveChecks = true;
   dla::StepManager SM;
   revng_check(SM.addStep<CollapseEqualitySCC>());
   revng_check(SM.addStep<CollapseInstanceAtOffset0SCC>());
@@ -764,7 +765,7 @@ BOOST_AUTO_TEST_CASE(DeduplicateFields_commonNodeAsymmetric) {
   TS.addInstanceLink(NodeA1, NodeD, std::move(OE));
 
   // Run steps
-  VerifyLog.enable();
+  ExpensiveChecks = true;
   dla::StepManager SM;
   revng_check(SM.addStep<CollapseEqualitySCC>());
   revng_check(SM.addStep<CollapseInstanceAtOffset0SCC>());
@@ -807,7 +808,7 @@ BOOST_AUTO_TEST_CASE(DeduplicateFields_commonNodeAsymmetricCollapse) {
   TS.addInstanceLink(NodeA1, NodeD, std::move(OE));
 
   // Run steps
-  VerifyLog.enable();
+  ExpensiveChecks = true;
   dla::StepManager SM;
   revng_check(SM.addStep<CollapseEqualitySCC>());
   revng_check(SM.addStep<CollapseInstanceAtOffset0SCC>());
@@ -835,10 +836,10 @@ BOOST_AUTO_TEST_CASE(DeduplicateFields_commonNodeAsymmetricCollapse) {
 // ----------------- ArrangeAccessesHierarchically ----------------
 
 // Runs the steps ArrangeAccessesHierarchically depends on, then the step
-// itself. VerifyLog is enabled, so the verifyDAG() assertions guarding the
-// beginning and the end of the step are active.
+// itself. ExpensiveChecks is enabled, so the verifyDAG() assertions guarding
+// the beginning and the end of the step are active.
 static void runArrangeAccessesHierarchically(LayoutTypeSystem &TS) {
-  VerifyLog.enable();
+  ExpensiveChecks = true;
 
   dla::StepManager SM;
   revng_check(SM.addStep<CollapseEqualitySCC>());
@@ -1061,9 +1062,9 @@ BOOST_AUTO_TEST_CASE(ArrangeAccessesHierarchically_threePushesCloseALoop) {
   }
 
   // The instance graph being acyclic is checked by the step itself, since
-  // runArrangeAccessesHierarchically enables VerifyLog. What's left to check
-  // here is that skipping the pushes that would have closed a loop didn't drop
-  // anything on the floor.
+  // runArrangeAccessesHierarchically enables ExpensiveChecks. What's left to
+  // check here is that skipping the pushes that would have closed a loop didn't
+  // drop anything on the floor.
   runArrangeAccessesHierarchically(TS);
 
   for (const LTSN *Child : Children) {
@@ -1136,7 +1137,7 @@ BOOST_AUTO_TEST_CASE(ArrangeAccessesHierarchically_onlyLoopingPushIsRefused) {
 static void runMergePointeesOfPointerUnion(LayoutTypeSystem &TS,
                                            size_t PointerSize) {
   // Enable expensive checks
-  VerifyLog.enable();
+  ExpensiveChecks = true;
 
   dla::StepManager SM;
   // The steps ComputeUpperMemberAccesses depends on, in turn depended upon by

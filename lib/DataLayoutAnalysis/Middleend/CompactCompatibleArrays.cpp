@@ -13,6 +13,8 @@
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include "revng/Support/CommandLine.h"
+
 #include "DLAStep.h"
 
 static uint64_t
@@ -388,7 +390,7 @@ getEdgeToCompactWithCurrent(LayoutTypeSystemNode *Parent,
 bool CompactCompatibleArrays::runOnTypeSystem(LayoutTypeSystem &TS) {
   bool Changed = false;
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   std::set<LayoutTypeSystemNode *> Visited;
@@ -496,7 +498,7 @@ bool CompactCompatibleArrays::runOnTypeSystem(LayoutTypeSystem &TS) {
     }
   }
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   return Changed;

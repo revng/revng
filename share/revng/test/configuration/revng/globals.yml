@@ -4,4 +4,4 @@
 
 environment_variables:
   REVNG_STORAGE_PROVIDER: "local://?inline"
-  REVNG_OPTIONS: "--debug-log=verify"
+  REVNG_OPTIONS: "--expensive-checks"

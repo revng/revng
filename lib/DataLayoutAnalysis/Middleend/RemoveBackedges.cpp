@@ -18,6 +18,7 @@
 
 #include "revng/DataLayoutAnalysis/DLATypeSystem.h"
 #include "revng/Support/Assert.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 
 #include "RemoveBackedges.h"
@@ -85,7 +86,7 @@ struct EdgeInfo {
 template<SCCWithBackedgeHelper SCC>
 static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
   bool Changed = false;
-  if (VerifyLog.isEnabled()) {
+  if (ExpensiveChecks) {
     revng_assert(TS.verifyConsistency());
 
     // Verify that the graph is a DAG looking only at SCCNodeView
@@ -433,7 +434,7 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
     }
   }
 
-  if (VerifyLog.isEnabled()) {
+  if (ExpensiveChecks) {
     revng_assert(TS.verifyConsistency());
 
     // Verify that the graph is a DAG looking both at SCCNodeView and
