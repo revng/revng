@@ -43,6 +43,36 @@ static Logger AVILogger("avi");
 
 inline RunningStatistics AVICFEGSizeStatitistics("avi-cfeg-size");
 
+AdvancedValueInfoMFI::AdvancedValueInfoMFI(LazyValueInfo &LVI,
+                                           DataFlowRangeAnalysis &DFRA,
+                                           const DominatorTree &DT,
+                                           Instruction *Context,
+                                           InstructionsSet &Instructions,
+                                           bool ZeroExtendConstraints) :
+  LVI(LVI), DFRA(DFRA), DT(DT), Context(Context) {
+
+  TrackedInstructions.reserve(Instructions.size());
+  for (Instruction *I : Instructions) {
+    TrackedInstruction &Tracked = TrackedInstructions.emplace_back();
+    Tracked.I = I;
+    Tracked.Candidates.push_back(I);
+
+    if (ZeroExtendConstraints) {
+      // Steal constraints from trunc'd versions of this value and use the most
+      // accurate.
+      for (User *U : I->users()) {
+        if (auto *Trunc = dyn_cast<TruncInst>(U)) {
+          Tracked.Candidates.push_back(Trunc);
+          for (User *U2 : Trunc->users()) {
+            if (auto *ZExt = dyn_cast<ZExtInst>(U2))
+              Tracked.Candidates.push_back(ZExt);
+          }
+        }
+      }
+    }
+  }
+}
+
 AdvancedValueInfoMFI::LatticeElement
 AdvancedValueInfoMFI::combineValues(const LatticeElement &LHS,
                                     const LatticeElement &RHS) const {
@@ -86,27 +116,10 @@ AdvancedValueInfoMFI::applyTransferFunction(Label L,
 
   LatticeElement Result = E;
 
-  for (Instruction *I : Instructions) {
+  for (const TrackedInstruction &Tracked : TrackedInstructions) {
+    Instruction *I = Tracked.I;
     uint32_t BitWidth = I->getType()->getIntegerBitWidth();
     ConstantRangeSet Range(BitWidth, true);
-
-    SmallSet<Instruction *, 4> Candidates;
-    Candidates.insert(I);
-
-    if (ZeroExtendConstraints) {
-      // Steal constraints from trunc'd versions of this value and use the most
-      // accurate
-      for (User *U : I->users()) {
-        if (auto *Trunc = dyn_cast<TruncInst>(U)) {
-          Candidates.insert(Trunc);
-          for (User *U2 : Trunc->users()) {
-            if (auto *ZExt = dyn_cast<ZExtInst>(U2)) {
-              Candidates.insert(ZExt);
-            }
-          }
-        }
-      }
-    }
 
     if (AVILogger.isEnabled()) {
       AVILogger << "Considering constraints on " << getName(I);
@@ -120,7 +133,7 @@ AdvancedValueInfoMFI::applyTransferFunction(Label L,
     }
 
     LoggerIndent Indent(AVILogger);
-    for (Instruction *Candidate : Candidates) {
+    for (Instruction *Candidate : Tracked.Candidates) {
       revng_log(AVILogger, "Considering " << getName(Candidate));
       LoggerIndent Indent(AVILogger);
       if (Candidate->getParent() != L->Source
