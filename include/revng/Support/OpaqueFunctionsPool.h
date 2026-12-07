@@ -40,6 +40,10 @@ private:
   FunctionTags::TagsSet Tags;
   Factory TheFactory = nullptr;
 
+  /// When set, a function with this tag that's not in the pool yet is looked
+  /// up by name in the module, see `initializeFromName`
+  const FunctionTags::Tag *LazyTag = nullptr;
+
 public:
   OpaqueFunctionsPool(llvm::Module *M,
                       bool PurgeOnDestruction,
@@ -97,6 +101,8 @@ public:
     auto It = Pool.find(Key);
     if (It != Pool.end()) {
       F = It->second;
+    } else if ((F = lookUpLazily(Key)) != nullptr) {
+      Pool.insert(It, { Key, F });
     } else {
       F = &TheFactory(M, Key);
 
@@ -121,6 +127,8 @@ public:
     auto It = Pool.find(Key);
     if (It != Pool.end()) {
       F = It->second;
+    } else if ((F = lookUpLazily(Key)) != nullptr) {
+      Pool.insert(It, { Key, F });
     } else {
       F = Function::Create(FT, GlobalValue::ExternalLinkage, Name, M);
       F->setAttributes(AttributeSets);
@@ -172,13 +180,30 @@ public:
     }
   }
 
-  /// Initialize the pool with all the functions in M that match the tag TheTag,
-  /// using the type of the ArgNo-th argument as key.
+  /// Make the pool use the functions in M that match the tag TheTag, using
+  /// their name as key: the keys must be function names.
+  ///
+  /// Rather than going through all the functions of the module now, each one
+  /// is looked up by name, in the module's symbol table, when it's first
+  /// requested, so this costs nothing when the pool isn't used. As a
+  /// consequence, iterating the pool only shows the functions requested so far.
   void initializeFromName(const FunctionTags::Tag &TheTag)
     requires std::is_same_v<KeyT, std::string>
   {
-    for (llvm::Function &F : TheTag.functions(M))
-      record(F.getName().str(), &F);
+    revng_assert(LazyTag == nullptr);
+    LazyTag = &TheTag;
+  }
+
+private:
+  llvm::Function *lookUpLazily(const KeyT &Key) const {
+    if constexpr (std::is_same_v<KeyT, std::string>) {
+      if (LazyTag != nullptr)
+        if (llvm::Function *F = M->getFunction(Key))
+          if (LazyTag->isTagOf(F))
+            return F;
+    }
+
+    return nullptr;
   }
 };
 
