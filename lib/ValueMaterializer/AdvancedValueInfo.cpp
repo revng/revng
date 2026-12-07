@@ -13,6 +13,7 @@
 
 #include "llvm/ADT/GraphTraits.h"
 #include "llvm/ADT/PostOrderIterator.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/LazyValueInfo.h"
 #include "llvm/IR/BasicBlock.h"
@@ -43,33 +44,49 @@ static Logger AVILogger("avi");
 
 inline RunningStatistics AVICFEGSizeStatitistics("avi-cfeg-size");
 
+const AVICandidateCache::CandidateVector &
+AVICandidateCache::get(Instruction *I) {
+  auto [It, Inserted] = Cache.try_emplace(I);
+  CandidateVector &Candidates = It->second;
+
+  if (Inserted) {
+    // Steal constraints from trunc'd versions of this value and use the most
+    // accurate.
+    for (User *U : I->users()) {
+      if (auto *Trunc = dyn_cast<TruncInst>(U)) {
+        Candidates.push_back(Trunc);
+        for (User *U2 : Trunc->users()) {
+          if (auto *ZExt = dyn_cast<ZExtInst>(U2))
+            Candidates.push_back(ZExt);
+        }
+      }
+    }
+  }
+
+  return Candidates;
+}
+
 AdvancedValueInfoMFI::AdvancedValueInfoMFI(LazyValueInfo &LVI,
                                            DataFlowRangeAnalysis &DFRA,
                                            const DominatorTree &DT,
                                            Instruction *Context,
                                            InstructionsSet &Instructions,
-                                           bool ZeroExtendConstraints) :
+                                           bool ZeroExtendConstraints,
+                                           AVICandidateCache *CandidateCache) :
   LVI(LVI), DFRA(DFRA), DT(DT), Context(Context) {
+
+  // If no cache has been provided, use one local to this run
+  AVICandidateCache LocalCache;
+  if (CandidateCache == nullptr)
+    CandidateCache = &LocalCache;
 
   TrackedInstructions.reserve(Instructions.size());
   for (Instruction *I : Instructions) {
     TrackedInstruction &Tracked = TrackedInstructions.emplace_back();
     Tracked.I = I;
     Tracked.Candidates.push_back(I);
-
-    if (ZeroExtendConstraints) {
-      // Steal constraints from trunc'd versions of this value and use the most
-      // accurate.
-      for (User *U : I->users()) {
-        if (auto *Trunc = dyn_cast<TruncInst>(U)) {
-          Tracked.Candidates.push_back(Trunc);
-          for (User *U2 : Trunc->users()) {
-            if (auto *ZExt = dyn_cast<ZExtInst>(U2))
-              Tracked.Candidates.push_back(ZExt);
-          }
-        }
-      }
-    }
+    if (ZeroExtendConstraints)
+      llvm::append_range(Tracked.Candidates, CandidateCache->get(I));
   }
 }
 
@@ -219,7 +236,8 @@ runAVI(const DataFlowGraph &DFG,
        const llvm::DominatorTree &DT,
        llvm::LazyValueInfo &LVI,
        DataFlowRangeAnalysis &DFRA,
-       bool ZeroExtendConstraints) {
+       bool ZeroExtendConstraints,
+       AVICandidateCache *CandidateCache) {
   using namespace llvm;
 
   //
@@ -322,7 +340,8 @@ runAVI(const DataFlowGraph &DFG,
                               DT,
                               Context,
                               Targets,
-                              ZeroExtendConstraints);
+                              ZeroExtendConstraints,
+                              CandidateCache);
 
   AdvancedValueInfoMFI::LatticeElement ExtremalValue;
   for (Instruction *I : Targets)

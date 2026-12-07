@@ -51,6 +51,7 @@ private:
   const llvm::DominatorTree &DT;
   DataFlowGraph::Limits TheLimits;
   Oracle::Values Oracle;
+  AVICandidateCache *CandidateCache = nullptr;
 
   //
   // Outputs
@@ -71,7 +72,8 @@ private:
                     DataFlowRangeAnalysis &DFRA,
                     const llvm::DominatorTree &DT,
                     DataFlowGraph::Limits TheLimits,
-                    Oracle::Values Oracle) :
+                    Oracle::Values Oracle,
+                    AVICandidateCache *CandidateCache) :
     Context(Context),
     V(V),
     MO(MO),
@@ -79,18 +81,24 @@ private:
     DFRA(DFRA),
     DT(DT),
     TheLimits(TheLimits),
-    Oracle(Oracle) {}
+    Oracle(Oracle),
+    CandidateCache(CandidateCache) {}
 
 public:
-  static ValueMaterializer getValuesFor(llvm::Instruction *Context,
-                                        llvm::Value *V,
-                                        MemoryOracle &MO,
-                                        llvm::LazyValueInfo &LVI,
-                                        DataFlowRangeAnalysis &DFRA,
-                                        const llvm::DominatorTree &DT,
-                                        DataFlowGraph::Limits TheLimits,
-                                        Oracle::Values Oracle) {
-    ValueMaterializer Result(Context, V, MO, LVI, DFRA, DT, TheLimits, Oracle);
+  /// \p CandidateCache optional cache for AdvancedValueInfo, to share across
+  ///    multiple queries on the same function, see AVICandidateCache.
+  static ValueMaterializer
+  getValuesFor(llvm::Instruction *Context,
+               llvm::Value *V,
+               MemoryOracle &MO,
+               llvm::LazyValueInfo &LVI,
+               DataFlowRangeAnalysis &DFRA,
+               const llvm::DominatorTree &DT,
+               DataFlowGraph::Limits TheLimits,
+               Oracle::Values Oracle,
+               AVICandidateCache *CandidateCache = nullptr) {
+    ValueMaterializer
+      Result(Context, V, MO, LVI, DFRA, DT, TheLimits, Oracle, CandidateCache);
     Result.run();
     return Result;
   }

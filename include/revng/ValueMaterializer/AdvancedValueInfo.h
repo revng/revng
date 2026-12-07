@@ -7,6 +7,7 @@
 #include <map>
 #include <vector>
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include "revng/ADT/ConstantRangeSet.h"
@@ -22,6 +23,22 @@ class DominatorTree;
 } // namespace llvm
 
 class DataFlowGraph;
+
+/// Cache for the candidates of a given instruction, used by AVI.
+/// Should only be used if the IR is not modified concurrently.
+class AVICandidateCache {
+public:
+  using CandidateVector = llvm::SmallVector<llvm::Instruction *, 4>;
+
+private:
+  llvm::DenseMap<llvm::Instruction *, CandidateVector> Cache;
+
+public:
+  /// The truncated versions of \p I, each followed by its zero-extended
+  /// versions.
+  /// \note the returned reference is invalidated by the next call
+  const CandidateVector &get(llvm::Instruction *I);
+};
 
 class AdvancedValueInfoMFI {
 public:
@@ -49,12 +66,15 @@ private:
   std::vector<TrackedInstruction> TrackedInstructions;
 
 public:
+  /// \p CandidateCache if not null, it's used to obtain the candidates of each
+  ///    instruction in \p Instructions when \p ZeroExtendConstraints is true.
   AdvancedValueInfoMFI(llvm::LazyValueInfo &LVI,
                        DataFlowRangeAnalysis &DFRA,
                        const llvm::DominatorTree &DT,
                        llvm::Instruction *Context,
                        InstructionsSet &Instructions,
-                       bool ZeroExtendConstraints);
+                       bool ZeroExtendConstraints,
+                       AVICandidateCache *CandidateCache);
 
 public:
   LatticeElement combineValues(const LatticeElement &LHS,
@@ -75,6 +95,8 @@ static_assert(mfp::MonotoneFrameworkInstance<AdvancedValueInfoMFI>);
 
 /// \p DFG the data flow graph containing the instructions we're interested in.
 /// \p Context the position in the function for the current query.
+/// \p CandidateCache optional cache to share across runs on the same function,
+///    see AVICandidateCache.
 std::tuple<
   std::map<llvm::Instruction *, ConstantRangeSet>,
   ControlFlowEdgesGraph,
@@ -85,7 +107,8 @@ runAVI(const DataFlowGraph &DFG,
        const llvm::DominatorTree &DT,
        llvm::LazyValueInfo &LVI,
        DataFlowRangeAnalysis &DFRA,
-       bool ZeroExtendConstraints);
+       bool ZeroExtendConstraints,
+       AVICandidateCache *CandidateCache = nullptr);
 
 template<>
 void mfp::dump(llvm::raw_ostream &Stream,
