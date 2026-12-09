@@ -4,6 +4,7 @@
 
 #include <unordered_set>
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DepthFirstIterator.h"
 #include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/GraphTraits.h"
@@ -108,6 +109,20 @@ bool MergePointeesOfPointerUnion::runOnTypeSystem(LayoutTypeSystem &TS) {
     std::map<const TypeLinkTag *, std::map<unsigned, llvm::SmallVector<LTSN *>>>
       CandidatesByTag;
 
+    // The chain length of each pointer child, computed once: the pairs below
+    // are quadratic in the number of pointer children, and walking a chain at
+    // each pair showed on large binaries. Nothing changes the graph until the
+    // pairs have been examined.
+    llvm::DenseMap<LTSN *, unsigned> ChainLengths;
+    const auto CachedPointeeChainLength = [&ChainLengths](LTSN *P) {
+      auto It = ChainLengths.find(P);
+      if (It != ChainLengths.end())
+        return It->second;
+      unsigned Length = pointeeChainLength(P);
+      ChainLengths[P] = Length;
+      return Length;
+    };
+
     auto ChildEnd = Node->Successors.end();
     for (auto AChildIt = Node->Successors.begin(); AChildIt != ChildEnd;
          ++AChildIt) {
@@ -121,7 +136,7 @@ bool MergePointeesOfPointerUnion::runOnTypeSystem(LayoutTypeSystem &TS) {
         continue;
       revng_assert(isWellFormedPointer(APointer));
 
-      const unsigned ALength = pointeeChainLength(APointer);
+      const unsigned ALength = CachedPointeeChainLength(APointer);
       CandidatesByTag[ATag][ALength].push_back(APointer);
 
       for (auto BChildIt = std::next(AChildIt); BChildIt != ChildEnd;
@@ -155,7 +170,7 @@ bool MergePointeesOfPointerUnion::runOnTypeSystem(LayoutTypeSystem &TS) {
         // that reaches strictly longer, so a class of equal lengths can be
         // merged without ever closing a loop of pointer edges. Equality is
         // transitive, so the classes stay uniform however they are built up.
-        if (ALength != pointeeChainLength(BPointer)) {
+        if (ALength != CachedPointeeChainLength(BPointer)) {
           revng_log(Log, "pointee chains have different lengths: not merging");
           continue;
         }
