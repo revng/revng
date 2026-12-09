@@ -52,10 +52,10 @@ struct StatementRegionRewritePattern
 //===--------------------- Statement rewrite patterns ---------------------===//
 
 /// Rewrites nested if-statements into conditions with conjunctions.
-struct IfAndCombiningPattern : mlir::OpRewritePattern<IfOp> {
+struct NestedIfCombining : mlir::OpRewritePattern<IfOp> {
   using OpRewritePattern::OpRewritePattern;
 
-  void initialize() { setDebugName("if-and-combining"); }
+  void initialize() { setDebugName("nested-if-combining"); }
 
   mlir::LogicalResult
   matchAndRewrite(IfOp OuterIf,
@@ -142,14 +142,15 @@ struct IfAndCombiningPattern : mlir::OpRewritePattern<IfOp> {
     bool IsOuterElse = &OuterBranch1 == &OuterIf.getElse();
     bool IsInnerElse = &InnerBranch1 == &InnerIf.getElse();
 
-    // If the and-then region is the inner else, and the nesting region of the
-    // outer branch is not, or vice versa, the inner if condition is inverted.
-    // This results in `C1 && !C2`, as opposed to `C1 && C2`.
-    if (IsOuterElse ^ IsInnerElse) {
+    if (IsOuterElse)
+      invertBooleanExpression(Rewriter,
+                              OuterIf.getLoc(),
+                              OuterIf.getCondition());
+
+    if (IsInnerElse)
       invertBooleanExpression(Rewriter,
                               InnerIf.getLoc(),
                               InnerIf.getCondition());
-    }
 
     auto Merge = [&](mlir::Value Inner, mlir::Value Outer) -> mlir::Value {
       return Rewriter.create<LogicalAndOp>(InnerIf.getLoc(), Outer, Inner);
@@ -161,6 +162,11 @@ struct IfAndCombiningPattern : mlir::OpRewritePattern<IfOp> {
                         InnerIf.getCondition(),
                         OuterIf.getCondition(),
                         Merge);
+
+    if (IsOuterElse)
+      invertBooleanExpression(Rewriter,
+                              OuterIf.getLoc(),
+                              OuterIf.getCondition());
 
     // Inline and-then region content into the nesting region of the outer
     // branch, and then finally remove the inner if statement entirely.
@@ -463,7 +469,7 @@ struct OptimizeStatementsPass
 
     Set.add(MakeLabelOp::canonicalize);
 
-    Set.add<IfAndCombiningPattern>(Context);
+    Set.add<NestedIfCombining>(Context);
     Set.add<BranchEqualizationPattern>(Context);
     Set.add<JumpDuplicationPattern>(Context);
     Set.add<EmptyIfInversionPattern>(Context);

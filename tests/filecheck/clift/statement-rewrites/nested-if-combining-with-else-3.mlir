@@ -2,7 +2,7 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
-// RUN: %root/bin/revng clift-opt %s --optimize-statements="enable-patterns=if-and-combining" | FileCheck %s
+// RUN: %root/bin/revng clift-opt %s --optimize-statements="enable-patterns=nested-if-combining" | FileCheck %s
 
 !void = !clift.void
 !int32_t = !clift.int<signed 4>
@@ -21,11 +21,13 @@ module attributes {clift.module} {
       %1 = clift.imm 1 : !int32_t
       // CHECK: %2 = clift.test %1 : !int32_t
       %2 = clift.test %1 : !int32_t
-      // CHECK: %3 = clift.imm 2 : !int32_t
-      // CHECK: %4 = clift.test %3 : !int32_t
-      // CHECK: %5 = clift.not %4
-      // CHECK: %6 = clift.and %2, %5
-      // CHECK: clift.yield %6 : !clift.bool
+      // CHECK: %3 = clift.not %2
+      // CHECK: %4 = clift.imm 2 : !int32_t
+      // CHECK: %5 = clift.test %4 : !int32_t
+      // CHECK: %6 = clift.not %5
+      // CHECK: %7 = clift.and %3, %6
+      // CHECK: %8 = clift.not %7
+      // CHECK: clift.yield %8 : !clift.bool
       clift.yield %2 : !clift.bool
     // CHECK: } then {
     } then {
@@ -38,6 +40,8 @@ module attributes {clift.module} {
         %2 = clift.test %1 : !int32_t
         clift.yield %2 : !clift.bool
       } then {
+        clift.goto %0
+      } else {
         // CHECK-NEXT: clift.expr {
         clift.expr {
           // CHECK: %1 = clift.imm 3 : !int32_t
@@ -46,8 +50,6 @@ module attributes {clift.module} {
           clift.yield %1 : !int32_t
         // CHECK: }
         }
-      } else {
-        clift.goto %0
       }
     // CHECK: }
     }
