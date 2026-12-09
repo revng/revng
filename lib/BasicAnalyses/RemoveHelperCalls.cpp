@@ -41,13 +41,13 @@ RemoveHelperCallsPass::run(llvm::Function &F,
   OFPOriginalHelper.addFnAttribute(Attribute::NoUnwind);
   OFPOriginalHelper.addFnAttribute(Attribute::WillReturn);
   OFPOriginalHelper.setTags({ &FunctionTags::UniquedByPrototype,
-                              &FunctionTags::OriginalHelperMarker });
+                              &FunctionTags::OriginalHelper });
 
   // Reuse the markers created by previous runs, if any. Otherwise, a new
   // marker is created at each run and the number of functions in the module
   // keeps growing.
   OFPOriginalHelper
-    .initializeFromReturnType(FunctionTags::OriginalHelperMarker);
+    .initializeFromReturnType(FunctionTags::OriginalHelper);
 
   revng::IRBuilder Builder(F.getContext());
   for (auto *I : ToReplace) {
@@ -58,14 +58,14 @@ RemoveHelperCallsPass::run(llvm::Function &F,
     auto *SP = Builder.createLoad(StackPointer);
 
     auto *RetTy = cast<CallInst>(I)->getFunctionType()->getReturnType();
-    auto *OriginalHelperMarker = OFPOriginalHelper.get(RetTy,
-                                                       RetTy,
-                                                       {},
-                                                       "original_helper");
+    auto *OriginalHelper = OFPOriginalHelper.get(RetTy,
+                                                 RetTy,
+                                                 {},
+                                                 "original_helper");
 
     // Create opaque helper for the original helper and taint the registers
     // originally clobbered.
-    CallInst *NewHelper = Builder.CreateCall(OriginalHelperMarker);
+    CallInst *NewHelper = Builder.CreateCall(OriginalHelper);
 
     for (auto *CSV : getCSVUsedByHelperCall(I).Written)
       Clobberer.clobber(Builder, CSV);

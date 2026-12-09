@@ -30,7 +30,7 @@ Tag ClobbererFunction("clobberer-function");
 Tag WriterFunction("writer-function");
 Tag ReaderFunction("reader-function");
 Tag OpaqueReturnAddressFunction("opaque-return-address");
-Tag OriginalHelperMarker("original-helper-marker");
+Tag OriginalHelper("original-helper");
 
 Tag CSV("csv");
 
