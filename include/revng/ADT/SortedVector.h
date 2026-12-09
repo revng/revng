@@ -21,11 +21,11 @@ unique_last(ForwardIt First, ForwardIt Last, BinaryPredicate Predicate) {
 
   ForwardIt Result = First;
   while (++First != Last) {
-    if (not Predicate(*Result, *First) and ++Result != First) {
+    if (not Predicate(*Result, *First))
+      ++Result;
+
+    if (Result != First)
       *Result = std::move(*First);
-    } else {
-      *Result = std::move(*First);
-    }
   }
 
   return ++Result;

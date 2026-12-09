@@ -233,6 +233,74 @@ BOOST_AUTO_TEST_CASE(TestUniqueLast) {
   revng_check(TheVector == Expected);
 }
 
+/// An element that fails a check when it is move-assigned to itself.
+/// `unique_last` and `SortedVector` must never do that: it leaves standard
+/// library types in a valid but unspecified state (e.g., libc++ empties a
+/// `std::string`), and so the elements that contain them.
+struct NoSelfMove {
+  int Key = 0;
+  int Value = 0;
+
+  NoSelfMove(int Key, int Value) : Key(Key), Value(Value) {}
+  NoSelfMove(const NoSelfMove &) = default;
+  NoSelfMove(NoSelfMove &&) = default;
+  NoSelfMove &operator=(const NoSelfMove &) = default;
+  NoSelfMove &operator=(NoSelfMove &&Other) {
+    revng_check(this != &Other, "Self-move-assignment");
+    Key = Other.Key;
+    Value = Other.Value;
+    return *this;
+  }
+
+  bool operator==(const NoSelfMove &) const = default;
+};
+
+template<>
+struct KeyedObjectTraits<NoSelfMove> {
+  static int key(const NoSelfMove &Element) { return Element.Key; }
+  static NoSelfMove fromKey(int Key) { return NoSelfMove(Key, 0); }
+};
+
+BOOST_AUTO_TEST_CASE(TestUniqueLastDoesNotSelfMove) {
+  using Vector = std::vector<NoSelfMove>;
+
+  // Distinct keys before the duplicate: those elements are already in place
+  Vector TheVector = { { 1, 1 }, { 2, 1 }, { 3, 1 }, { 3, 2 }, { 4, 1 } };
+
+  auto SameKey = [](const NoSelfMove &LHS, const NoSelfMove &RHS) {
+    return LHS.Key == RHS.Key;
+  };
+
+  TheVector.erase(unique_last(TheVector.begin(), TheVector.end(), SameKey),
+                  TheVector.end());
+
+  Vector Expected = { { 1, 1 }, { 2, 1 }, { 3, 2 }, { 4, 1 } };
+  revng_check(TheVector == Expected);
+}
+
+BOOST_AUTO_TEST_CASE(TestSortedVectorInsertOrAssignDoesNotSelfMove) {
+  using Vector = std::vector<NoSelfMove>;
+  auto Contents = [](const SortedVector<NoSelfMove> &SV) {
+    return Vector(SV.begin(), SV.end());
+  };
+
+  // The initializer list constructor uses `batch_insert_or_assign`
+  SortedVector<NoSelfMove> TheVector{ { 3, 1 }, { 1, 1 }, { 2, 1 } };
+  revng_check(Contents(TheVector) == Vector({ { 1, 1 }, { 2, 1 }, { 3, 1 } }));
+
+  // A batch that needs a merge, replaces an existing key and contains a key
+  // twice: the last one wins
+  {
+    auto Inserter = TheVector.batch_insert_or_assign();
+    Inserter.insert_or_assign({ 5, 1 });
+    Inserter.insert_or_assign({ 2, 2 });
+    Inserter.insert_or_assign({ 4, 1 });
+    Inserter.insert_or_assign({ 5, 2 });
+  }
+  Vector Expected = { { 1, 1 }, { 2, 2 }, { 3, 1 }, { 4, 1 }, { 5, 2 } };
+  revng_check(Contents(TheVector) == Expected);
+}
+
 template<template<typename...> class T>
 static void testAt() {
   revng::TrackingContainer<T<int>> Vector;
