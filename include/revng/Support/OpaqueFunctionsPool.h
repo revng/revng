@@ -97,13 +97,12 @@ public:
 
     revng_assert(TheFactory != nullptr);
 
-    Function *F = nullptr;
     auto It = Pool.find(Key);
     if (It != Pool.end()) {
-      F = It->second;
-    } else if ((F = lookUpLazily(Key)) != nullptr) {
-      Pool.insert(It, { Key, F });
-    } else {
+      return It->second;
+
+    Function *F = lookUpLazily(Key);
+    if (F == nullptr) {
       F = &TheFactory(M, Key);
 
       // At this stage we only want external linkage
@@ -112,9 +111,9 @@ public:
       F->setAttributes(AttributeSets);
       F->setMemoryEffects(MemoryEffects);
       Tags.set(F);
-      Pool.insert(It, { Key, F });
     }
 
+    Pool.insert(It, { Key, F });
     return F;
   }
 
@@ -123,19 +122,24 @@ public:
     using namespace llvm;
     revng_assert(TheFactory == nullptr);
 
-    Function *F = nullptr;
-    auto It = Pool.find(Key);
-    if (It != Pool.end()) {
-      F = It->second;
-    } else if ((F = lookUpLazily(Key)) != nullptr) {
+    auto Get = [&]() {
+      auto It = Pool.find(Key);
+      if (It != Pool.end())
+        return It->second;
+
+      Function *F = lookUpLazily(Key);
+      if (F == nullptr) {
+        F = Function::Create(FT, GlobalValue::ExternalLinkage, Name, M);
+        F->setAttributes(AttributeSets);
+        F->setMemoryEffects(MemoryEffects);
+        Tags.set(F);
+      }
+
       Pool.insert(It, { Key, F });
-    } else {
-      F = Function::Create(FT, GlobalValue::ExternalLinkage, Name, M);
-      F->setAttributes(AttributeSets);
-      F->setMemoryEffects(MemoryEffects);
-      Tags.set(F);
-      Pool.insert(It, { Key, F });
-    }
+      return F;
+    };
+
+    Function *F = Get();
 
     // Ensure the function we're returning is as expected
     revng_assert(F->getFunctionType() == FT);
@@ -195,12 +199,16 @@ public:
   }
 
 private:
+  // TODO: We should promote the concept of a function pool being identified by
+  //       name to a first class citizen.
   llvm::Function *lookUpLazily(const KeyT &Key) const {
     if constexpr (std::is_same_v<KeyT, std::string>) {
-      if (LazyTag != nullptr)
-        if (llvm::Function *F = M->getFunction(Key))
-          if (LazyTag->isTagOf(F))
-            return F;
+      if (LazyTag != nullptr) {
+        if (llvm::Function *F = M->getFunction(Key)) {
+          revng_assert(LazyTag->isTagOf(F));
+          return F;
+        }
+      }
     }
 
     return nullptr;
