@@ -21,10 +21,13 @@ module attributes {clift.module} {
       %1 = clift.imm 1 : !int32_t
       // CHECK: %2 = clift.test %1 : !int32_t
       %2 = clift.test %1 : !int32_t
-      // CHECK: %3 = clift.imm 2 : !int32_t
-      // CHECK: %4 = clift.test %3 : !int32_t
-      // CHECK: %5 = clift.and %2, %4
-      // CHECK: clift.yield %5 : !clift.bool
+      // CHECK: %3 = clift.not %2
+      // CHECK: %4 = clift.imm 2 : !int32_t
+      // CHECK: %5 = clift.test %4 : !int32_t
+      // CHECK: %6 = clift.not %5
+      // CHECK: %7 = clift.and %3, %6
+      // CHECK: %8 = clift.not %7
+      // CHECK: clift.yield %8 : !clift.bool
       clift.yield %2 : !clift.bool
     // CHECK: } then {
     } then {

@@ -142,14 +142,15 @@ struct NestedIfCombining : mlir::OpRewritePattern<IfOp> {
     bool IsOuterElse = &OuterBranch1 == &OuterIf.getElse();
     bool IsInnerElse = &InnerBranch1 == &InnerIf.getElse();
 
-    // If the and-then region is the inner else, and the nesting region of the
-    // outer branch is not, or vice versa, the inner if condition is inverted.
-    // This results in `C1 && !C2`, as opposed to `C1 && C2`.
-    if (IsOuterElse ^ IsInnerElse) {
+    if (IsOuterElse)
+      invertBooleanExpression(Rewriter,
+                              OuterIf.getLoc(),
+                              OuterIf.getCondition());
+
+    if (IsInnerElse)
       invertBooleanExpression(Rewriter,
                               InnerIf.getLoc(),
                               InnerIf.getCondition());
-    }
 
     auto Merge = [&](mlir::Value Inner, mlir::Value Outer) -> mlir::Value {
       return Rewriter.create<LogicalAndOp>(InnerIf.getLoc(), Outer, Inner);
@@ -161,6 +162,11 @@ struct NestedIfCombining : mlir::OpRewritePattern<IfOp> {
                         InnerIf.getCondition(),
                         OuterIf.getCondition(),
                         Merge);
+
+    if (IsOuterElse)
+      invertBooleanExpression(Rewriter,
+                              OuterIf.getLoc(),
+                              OuterIf.getCondition());
 
     // Inline and-then region content into the nesting region of the outer
     // branch, and then finally remove the inner if statement entirely.
