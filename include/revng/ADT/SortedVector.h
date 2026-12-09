@@ -493,8 +493,8 @@ private:
     }
 
     if constexpr (EnsureUnique) {
-      revng_check(std::adjacent_find(First, end(), elementsEqual) == end(),
-                  "Multiples of the same element in a `SortedVector`.");
+      revng_assert(std::adjacent_find(First, end(), elementsEqual) == end(),
+                   "Multiples of the same element in a `SortedVector`.");
     } else {
       auto NewEnd = unique_last(First, end(), elementsEqual);
       TheVector.erase(NewEnd, end());
@@ -505,8 +505,8 @@ private:
   void sort() {
     if constexpr (EnsureUnique) {
       std::sort(begin(), end(), compareElements);
-      revng_check(std::adjacent_find(begin(), end(), elementsEqual) == end(),
-                  "Multiples of the same element in a `SortedVector`.");
+      revng_assert(std::adjacent_find(begin(), end(), elementsEqual) == end(),
+                   "Multiples of the same element in a `SortedVector`.");
     } else {
       std::stable_sort(begin(), end(), compareElements);
       auto NewEnd = unique_last(begin(), end(), elementsEqual);
