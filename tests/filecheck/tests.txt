@@ -416,10 +416,10 @@ clift/statement-rewrites/branch-equalization.mlir
 clift/statement-rewrites/do-while-conversion-iterative.mlir
 clift/statement-rewrites/do-while-conversion-with-empty-else.mlir
 clift/statement-rewrites/do-while-conversion-with-empty-then.mlir
-clift/statement-rewrites/if-and-combining-with-else-1.mlir
-clift/statement-rewrites/if-and-combining-with-else-2.mlir
-clift/statement-rewrites/if-and-combining-with-else-3.mlir
-clift/statement-rewrites/if-and-combining-without-else.mlir
+clift/statement-rewrites/nested-if-combining-with-else-1.mlir
+clift/statement-rewrites/nested-if-combining-with-else-2.mlir
+clift/statement-rewrites/nested-if-combining-with-else-3.mlir
+clift/statement-rewrites/nested-if-combining-without-else.mlir
 clift/statement-rewrites/jump-duplication-if.mlir
 clift/statement-rewrites/jump-duplication-switch.mlir
 clift/statement-rewrites/label-merging-assign-assign.mlir

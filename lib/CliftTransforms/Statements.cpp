@@ -52,10 +52,10 @@ struct StatementRegionRewritePattern
 //===--------------------- Statement rewrite patterns ---------------------===//
 
 /// Rewrites nested if-statements into conditions with conjunctions.
-struct IfAndCombiningPattern : mlir::OpRewritePattern<IfOp> {
+struct NestedIfCombining : mlir::OpRewritePattern<IfOp> {
   using OpRewritePattern::OpRewritePattern;
 
-  void initialize() { setDebugName("if-and-combining"); }
+  void initialize() { setDebugName("nested-if-combining"); }
 
   mlir::LogicalResult
   matchAndRewrite(IfOp OuterIf,
@@ -463,7 +463,7 @@ struct OptimizeStatementsPass
 
     Set.add(MakeLabelOp::canonicalize);
 
-    Set.add<IfAndCombiningPattern>(Context);
+    Set.add<NestedIfCombining>(Context);
     Set.add<BranchEqualizationPattern>(Context);
     Set.add<JumpDuplicationPattern>(Context);
     Set.add<EmptyIfInversionPattern>(Context);
