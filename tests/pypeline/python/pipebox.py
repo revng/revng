@@ -375,6 +375,42 @@ class InPlacePipe(Pipe):
         return PipeDependencies([[]])
 
 
+class InPlaceWithRootPipe(Pipe):
+    """Modifies the children in place and reads the root object of another
+    container."""
+
+    name = "InPlaceWithRootPipe"
+
+    @classmethod
+    def signature(cls) -> tuple[TaskArgument, ...]:
+        return (
+            TaskArgument(
+                "root",
+                RootDictContainer,
+                TaskArgumentAccess.READ,
+                help_text="the container with the root object the pipe reads",
+            ),
+            TaskArgument(
+                "arg",
+                ChildDictContainer,
+                TaskArgumentAccess.READ_WRITE,
+                help_text="the input container the pipe will modify",
+            ),
+        )
+
+    def run(
+        self,
+        file_provider: FileProvider,
+        model: ReadOnlyModel,
+        containers: list[Container],
+        incoming: list[ObjectSet],
+        outgoing: list[ObjectSet],
+        configuration: Configuration,
+    ) -> PipeDependencies:
+        # Nothing to do
+        return PipeDependencies([[], []])
+
+
 class SameKindPipe(Pipe):
     name = "SameKindPipe"
 
