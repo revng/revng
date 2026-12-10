@@ -192,6 +192,26 @@ BOOST_AUTO_TEST_CASE(FromString) {
   MetaAddress Invalid = MetaAddress::invalid();
   BOOST_TEST(MetaAddress::fromString(Invalid.toString()) == Invalid);
 
+  // So do the epoch and the address space, in every combination of default
+  // and non-default values. The epoch is printed whenever the address space
+  // is: otherwise the address space would be read back as the epoch.
+  struct Case {
+    uint32_t Epoch;
+    uint16_t AddressSpace;
+    const char *Expected;
+  };
+  for (const Case &C : { Case{ 0, 0, "0x1000:Code_x86" },
+                         Case{ 3, 0, "0x1000:Code_x86:3" },
+                         Case{ 0, 7, "0x1000:Code_x86:0:7" },
+                         Case{ 3, 7, "0x1000:Code_x86:3:7" } }) {
+    MetaAddress WithFields = MetaAddress::fromPC(x86,
+                                                 0x1000,
+                                                 C.Epoch,
+                                                 C.AddressSpace);
+    BOOST_TEST(WithFields.toString() == C.Expected);
+    BOOST_TEST(MetaAddress::fromString(WithFields.toString()) == WithFields);
+  }
+
   // Anything else is rejected, whatever its length. The short strings used to
   // reach an assertion instead, so a one-character address written in a YAML
   // document aborted the process reading it.

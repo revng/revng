@@ -80,7 +80,11 @@ static std::string toStringImpl(const MetaAddress &Address,
     Stream << "0x" << Twine::utohexstr(Address.address());
     if (ShouldPrintTheType)
       Stream << Separator << MetaAddressType::toString(Address.type());
-    if (not Address.isDefaultEpoch())
+
+    // The address space is the field after the epoch: whenever it's printed,
+    // print the epoch too, even the default one, or the address space would be
+    // read back as the epoch
+    if (not Address.isDefaultEpoch() or not Address.isDefaultAddressSpace())
       Stream << Separator << Address.epoch();
     if (not Address.isDefaultAddressSpace())
       Stream << Separator << Address.addressSpace();

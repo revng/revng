@@ -119,11 +119,17 @@ export class MetaAddress {
             return `:${this.type}`;
         }
 
-        const cleanStr = (num: bigint) => (num !== 0n ? `:${num.toString(10)}` : "");
-        return (
-            `0x${this.address.toString(16)}:${this.type}` +
-            `${cleanStr(this.epoch)}${cleanStr(this.addressSpace)}`
-        );
+        const fields = [`0x${this.address.toString(16)}`, this.type];
+        // The address space is the field after the epoch: whenever it's
+        // printed, print the epoch too, even the default one, or the address
+        // space would be read back as the epoch
+        if (this.epoch !== 0n || this.addressSpace !== 0n) {
+            fields.push(this.epoch.toString(10));
+        }
+        if (this.addressSpace !== 0n) {
+            fields.push(this.addressSpace.toString(10));
+        }
+        return fields.join(":");
     }
 
     toJSON(): string {

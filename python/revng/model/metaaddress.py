@@ -78,7 +78,10 @@ class MetaAddress:
             addr,
             self.Type.name,
         ]
-        if not self.is_default_epoch():
+        # The address space is the field after the epoch: whenever it's
+        # printed, print the epoch too, even the default one, or the address
+        # space would be read back as the epoch
+        if not self.is_default_epoch() or not self.is_default_address_space():
             components.append(str(self.Epoch))
         if not self.is_default_address_space():
             components.append(str(self.AddressSpace))
