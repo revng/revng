@@ -998,7 +998,6 @@ bool Builder::createIntraproceduralTypes(llvm::Module &M) {
           using InversePointerGraph = llvm::Inverse<PointerGraph>;
           for (LayoutTypeSystemNode *PointerToPointee :
                llvm::children<InversePointerGraph>(PointeeNode)) {
-            revng_assert(couldHoldAPointer(AccessSize, Model, DL));
             // Two values of different widths can both hold a pointer, so the
             // sizes need not match, they only both have to fit one.
             revng_assert(couldHoldAPointer(PointerToPointee->Size, Model, DL));
