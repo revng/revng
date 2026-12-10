@@ -448,11 +448,19 @@ private:
     return not compareKeys(LHS, RHS) and not compareKeys(RHS, LHS);
   }
 
-  /// Restores the invariants after elements have been appended to a sorted
-  /// vector of \p SortedPrefix elements, with the same result as `sort`, but
-  /// in time proportional to the number of appended elements when they all
-  /// come after the original ones (e.g., new, increasing, IDs), and linear
-  /// otherwise, rather than in O(n log n) time.
+  /// Sorts the newly appended elements into the vector.
+  /// The first \p SortedPrefix elements are assumed to already be sorted.
+  ///
+  /// Sorting the entire vector has time complexity O(n log n), where n is the
+  /// total size of the vector.
+  ///
+  /// Sorting only the new elements has that same complexity, but n is often
+  /// smaller. After sorting the new elements, they are merged into the rest of
+  /// the vector.
+  ///
+  /// `std::inplace_merge` technically has a worst case complexity equivalent to
+  /// sorting, but in practice the library implementation allocated memory in
+  /// order to achieve O(n) time complexity (assuming the allocation succeeds).
   template<bool EnsureUnique>
   void sortAppended(size_t SortedPrefix) {
     revng_assert(SortedPrefix <= TheVector.size());
@@ -466,25 +474,22 @@ private:
     else
       std::stable_sort(Middle, end(), compareElements);
 
-    // If they all come after the original elements, only the appended ones
-    // can contain duplicates; otherwise, merge them in. `std::inplace_merge` is
-    // stable: equal elements end up original first, then in insertion order.
+    // The position of the first element where the container content has
+    // changed. Used for the subsequent duplicate detection.
     auto First = Middle;
 
-    // If the vector was previously empty, nothing more needs to be done.
-    if (Middle != begin()) {
+    // * If the vector was previously empty, nothing more needs to be done.
+    // * Otherwise, if all new elements are placed after the original elements,
+    //   nothing more needs to be done.
+    // * Otherwise, the new elements are merged into the sequence of original
+    //   elements.
+    if (Middle != begin()
+        and not compareElements(*std::prev(Middle), *Middle)) {
 
-      // If all new elements are placed after the original elements, nothing
-      // more needs to be done. Otherwise, the new elements are mmerged into the
-      // sequence of original elements.
-      if (compareElements(*std::prev(Middle), *Middle)) {
-        First = Middle;
-      } else {
-        // `std::inplace_merge` is stable. Equal elements are merged original
-        // first, then new ones in insertion order.
-        std::inplace_merge(begin(), Middle, end(), compareElements);
-        First = begin();
-      }
+      // `std::inplace_merge` is stable. Equal elements are merged original
+      // first, then new ones in insertion order.
+      std::inplace_merge(begin(), Middle, end(), compareElements);
+      First = begin();
     }
 
     if constexpr (EnsureUnique) {
