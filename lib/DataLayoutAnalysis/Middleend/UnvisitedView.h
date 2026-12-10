@@ -4,10 +4,14 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include <vector>
+
 #include "llvm/ADT/DenseMapInfo.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/GraphTraits.h"
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include "revng/DataLayoutAnalysis/DLATypeSystem.h"
 #include "revng/Support/Assert.h"
@@ -91,3 +95,34 @@ struct llvm::GraphTraits<dla::UnvisitedView<NodeT>> {
     return ChildIteratorType(children(N).end(), Wrap{ N.Visited });
   }
 };
+
+namespace dla {
+
+/// Find the strongly connected components of the graph NodeT that are
+/// reachable from Start without going through the nodes in Visited, call
+/// Callback on each of them, in the order in which scc_iterator finds them,
+/// and then add all their nodes to Visited.
+///
+/// Calling this on each node of a graph that isn't in Visited yet, starting
+/// from an empty Visited, finds all the components of the graph, visiting each
+/// node and each edge once: a node found by an earlier call only reaches nodes
+/// found already, so it can't be on a cycle with the others. The nodes found
+/// are added to Visited only at the end, so the view doesn't change while
+/// scc_iterator walks it.
+template<typename NodeT, typename CallbackT>
+void forEachUnvisitedSCC(LayoutTypeSystemNode *Start,
+                         llvm::DenseSet<LayoutTypeSystemNode *> &Visited,
+                         CallbackT &&Callback) {
+  llvm::SmallVector<LayoutTypeSystemNode *, 0> VisitedNow;
+  UnvisitedView<NodeT> View{ { Start, &Visited } };
+  for (const std::vector<UnvisitedViewNode> &SCC :
+       llvm::make_range(llvm::scc_begin(View), llvm::scc_end(View))) {
+    revng_assert(not SCC.empty());
+    for (const UnvisitedViewNode &Member : SCC)
+      VisitedNow.push_back(Member.Node);
+    Callback(SCC);
+  }
+  Visited.insert(VisitedNow.begin(), VisitedNow.end());
+}
+
+} // end namespace dla
