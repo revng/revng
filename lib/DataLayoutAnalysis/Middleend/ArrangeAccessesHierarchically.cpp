@@ -626,13 +626,13 @@ bool ArrangeAccessesHierarchically::runOnTypeSystem(LayoutTypeSystem &TS) {
         // them, along with all the nodes that have already been pushed through
         // A itself (that transitively can be pushed through the others too).
         // After we've pushed A through all edges in ContainsA, we can remove A
-        // itelf from ChildrenHierarchy, since it's not a root anymore.
+        // itself from ChildrenHierarchy, since it's not a root anymore.
         ARootNext = std::next(ARootIt);
         if (not ContainsA.empty()) {
           for (const auto &[LargerThanA, FinalOE] : ContainsA) {
 
             // If A needs to be pushed through LargerThanA, and all things that
-            // were previously pushed pushed through A can now be pushed through
+            // were previously pushed through A can now be pushed through
             // LargerThanA.
             auto &PushedThroughLargerThanA = ChildrenHierarchy.at(LargerThanA);
             PushedThroughLargerThanA.reserve(PushedThroughLargerThanA.size()
