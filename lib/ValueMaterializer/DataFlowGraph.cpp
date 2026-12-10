@@ -278,7 +278,7 @@ materialize(MemoryOracle &MO,
 }
 
 RecursiveCoroutine<std::optional<MaterializedValues>>
-DataFlowGraph::materializeImpl(DataFlowGraph::Node *N,
+DataFlowGraph::materializeImpl(const DataFlowGraph::Node *N,
                                MemoryOracle &MO,
                                NodeValuesMap &Results) const {
   using namespace llvm;
@@ -325,7 +325,7 @@ DataFlowGraph::materializeImpl(DataFlowGraph::Node *N,
     revng_log(Log, "It's a phi-like: merge input ranges.");
 
     // For phi-likes, merge all the results of the successors
-    for (Node *Successor : N->successors()) {
+    for (const Node *Successor : N->successors()) {
       auto MaybeMaterialized = rc_recur materializeImpl(Successor, MO, Results);
       if (not MaybeMaterialized)
         rc_return std::nullopt;
@@ -347,7 +347,7 @@ DataFlowGraph::materializeImpl(DataFlowGraph::Node *N,
     MaterializedValuesVector.reserve(N->successorCount());
 
     // Build vector of ranges
-    for (Node *Successor : N->successors()) {
+    for (const Node *Successor : N->successors()) {
       auto MaybeMaterialized = rc_recur materializeImpl(Successor, MO, Results);
 
       if (not MaybeMaterialized) {

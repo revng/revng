@@ -61,10 +61,10 @@ static BasicBlock *getBlockFor(SwitchInst *Switch, Constant *C) {
   return nullptr;
 }
 
-static BidirectionalNode<DataFlowNode> *
+static const BidirectionalNode<DataFlowNode> *
 findStartNode(const DataFlowGraph &DFG) {
   bool BailOut = false;
-  BidirectionalNode<DataFlowNode> *Result = nullptr;
+  const BidirectionalNode<DataFlowNode> *Result = nullptr;
   for (const BidirectionalNode<DataFlowNode> *BidirectNode : DFG.nodes()) {
     const DataFlowNode &Node = *BidirectNode;
     // Ignore nodes that are constants in the DFG.
@@ -76,10 +76,7 @@ findStartNode(const DataFlowGraph &DFG) {
         BailOut = true;
         break;
       } else {
-        // TODO: Fix this const_cast.
-        BidirectionalNode<DataFlowNode>
-          *N = const_cast<BidirectionalNode<DataFlowNode> *>(BidirectNode);
-        Result = N;
+        Result = BidirectNode;
       }
     }
   }
@@ -126,7 +123,7 @@ static bool handleSwitch(SwitchInst *Switch,
   const DataFlowGraph &DFG = Results.dataFlowGraph();
   // Identify the only node in the data flow graph that's associated to an
   // Oracle and use it as a switch condition.
-  BidirectionalNode<DataFlowNode> *StartNode = findStartNode(DFG);
+  const BidirectionalNode<DataFlowNode> *StartNode = findStartNode(DFG);
   if (!StartNode) {
     revng_log(Log, "Have not found a proper start node!");
     return false;
@@ -135,9 +132,11 @@ static bool handleSwitch(SwitchInst *Switch,
   // Order the cases by the value each one matches, for determinism
   std::map<ConstantInt *, BasicBlock *, ConstantIntLess> NewLabels;
   for (const llvm::APInt &Value : *StartNode->OracleRange) {
-    std::optional<MaterializedValue> OldValue = DFG.materializeOne(StartNode,
-                                                                   MO,
-                                                                   Value);
+    std::optional<MaterializedValue>
+      OldValue = DFG
+                   .materializeOne(const_cast<DataFlowGraph::Node *>(StartNode),
+                                   MO,
+                                   Value);
     if (not OldValue) {
       revng_log(Log,
                 "Have not found materialized value for "

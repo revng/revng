@@ -109,7 +109,8 @@ public:
   };
 
 private:
-  using NodeValuesMap = std::map<Node *, std::optional<MaterializedValues>>;
+  using NodeValuesMap = std::map<const Node *,
+                                 std::optional<MaterializedValues>>;
 
 private:
   llvm::DenseMap<llvm::Value *, Node *> NodeMap;
@@ -124,10 +125,9 @@ public:
 public:
   // \return if materialization is successful, an non-empty optional composed by
   // a list of values and a list of read memory areas
-  std::optional<MaterializedValues> materialize(Node *N,
+  std::optional<MaterializedValues> materialize(const Node *N,
                                                 MemoryOracle &MO) const {
-    using Map = std::map<Node *, std::optional<MaterializedValues>>;
-    Map Results;
+    NodeValuesMap Results;
     return materializeImpl(N, MO, Results);
   }
 
@@ -135,8 +135,7 @@ public:
   materializeOne(Node *N,
                  MemoryOracle &MO,
                  const llvm::APInt &InputValue) const {
-    using Map = std::map<Node *, std::optional<MaterializedValues>>;
-    Map Results;
+    NodeValuesMap Results;
 
     // Remember the current oracle range for the node.
     std::optional<ConstantRangeSet> CurrentRange = N->OracleRange;
@@ -166,7 +165,9 @@ public:
 
 private:
   RecursiveCoroutine<std::optional<MaterializedValues>>
-  materializeImpl(Node *N, MemoryOracle &MO, NodeValuesMap &Results) const;
+  materializeImpl(const Node *N,
+                  MemoryOracle &MO,
+                  NodeValuesMap &Results) const;
 
   /// \param Limits best effort limits for the creation of the data-flow graph.
   ///        In order to reliably enforce these limits, invoke enforceLimits at
