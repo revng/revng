@@ -67,7 +67,6 @@ using MixedNodeT = EdgeFilteredGraph<LTSN *, isMixedEdge<SCC>>;
 template<SCCWithBackedgeHelper SCC>
 struct StackEntry {
   LTSN *Node = nullptr;
-  const LTSN *ComponentLeader = nullptr;
   typename MixedNodeT<SCC>::ChildEdgeIteratorType NextToVisitIt;
 };
 
@@ -116,8 +115,11 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
   // than SCCBackedgeView edges, so we don't want to remove any of them, but we
   // need to identify such edges that create loops across multiple components,
   // and cut them.
+  //
+  // Components are only used for logging, so they're only computed when Log is
+  // enabled.
   llvm::EquivalenceClasses<const LTSN *> Components;
-  {
+  if (Log.isEnabled()) {
     revng_log(Log, "Detect components");
     for (const LTSN *N : llvm::nodes(&TS)) {
       revng_assert(N != nullptr);
@@ -178,6 +180,20 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
     llvm::SmallVector<EdgeInfo> BackedgesOnStack;
     llvm::SmallVector<StackEntry> VisitStack;
 
+    // The leader of the component of the node of the entry at Index of the
+    // visit stack or, if that node has no component, of the entry below it,
+    // its parent in the visit. Components are only computed when Log is
+    // enabled, so this can only be used for logging.
+    auto ComponentLeaderAt = [&Components,
+                              &VisitStack](size_t Index) -> const LTSN * {
+      for (size_t Next = Index + 1; Next > 0; --Next) {
+        const LTSN *Node = VisitStack[Next - 1].Node;
+        if (Components.findValue(Node) != Components.end())
+          return Components.getLeaderValue(Node);
+      }
+      revng_abort("The root of the visit has no component");
+    };
+
     // Helper enum to describe if push succeeds and different ways to fail
     enum class TryPushStatus {
       FailedNoChildren,
@@ -197,7 +213,7 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
       revng_assert(not VisitStack.empty());
       revng_assert(VisitStack.size() == InStack.size());
       StackEntry &Top = VisitStack.back();
-      const auto &[TopNode, TopComponent, _] = Top;
+      LTSN *TopNode = Top.Node;
       // Make a copy, because we have to increment the old Top.NextToVisitIt,
       // while at the same time we still want to have access to the previous one
       // in case of failure.
@@ -241,13 +257,11 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
         BackedgesOnStack.push_back(std::move(NewEdge));
 
       // Add a new entry on the stack
-      revng_log(Log, "TopComponent: " << TopComponent);
+      revng_log(Log,
+                "TopComponent: " << ComponentLeaderAt(VisitStack.size() - 1));
 
       StackEntry NewEntry = {
         .Node = NextChild,
-        .ComponentLeader = Components.findValue(NextChild) != Components.end() ?
-                             *Components.findLeader(NextChild) :
-                             TopComponent,
         .NextToVisitIt = MixedNodeT::child_edge_begin(NextChild)
       };
 
@@ -299,9 +313,7 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
 
     llvm::SmallSet<EdgeInfo, 8> ToRemove;
 
-    revng_assert(Components.findValue(Root) != Components.end());
     StackEntry Init = { .Node = Root,
-                        .ComponentLeader = Components.getLeaderValue(Root),
                         .NextToVisitIt = MixedNodeT::child_edge_begin(Root) };
     VisitStack.push_back(std::move(Init));
     InStack.insert(Root);
@@ -312,7 +324,9 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
       StackEntry &Top = VisitStack.back();
 
       revng_log(Log, "## Stack top has ID: " << Top.Node->ID);
-      revng_log(Log, "   Component ID: " << Top.ComponentLeader->ID);
+      revng_log(Log,
+                "   Component ID: "
+                  << ComponentLeaderAt(VisitStack.size() - 1)->ID);
 
       const auto &[Status, Edge] = TryPushNextChild();
       switch (Status) {
