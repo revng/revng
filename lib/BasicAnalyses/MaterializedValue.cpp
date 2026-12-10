@@ -91,8 +91,11 @@ MaterializedValue::apply(llvm::Instruction *Operation,
   //
   const auto &DL = getModule(Operation)->getDataLayout();
   auto *Folded = ConstantFoldInstOperands(Operation, ConstantOperands, DL);
-  revng_assert(Folded != nullptr);
-  Result.Value = cast<ConstantInt>(Folded)->getValue();
+  // Folding can produce poison, for example when a bound divisor is zero.
+  auto *Integer = dyn_cast_or_null<ConstantInt>(Folded);
+  if (Integer == nullptr)
+    return MaterializedValue::invalid();
+  Result.Value = Integer->getValue();
 
   return Result;
 }

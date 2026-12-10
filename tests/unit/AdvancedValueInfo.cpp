@@ -226,6 +226,27 @@ BOOST_AUTO_TEST_CASE(TestBindAndMaterialize) {
   revng_check(not Input->OracleRange.has_value());
 }
 
+BOOST_AUTO_TEST_CASE(TestBindingWithPoisonResult) {
+  LLVMContext C;
+  auto M = loadModule(C, R"LLVM(
+    %input = load i64, ptr @rdi
+    %result = udiv i64 42, %input
+    ret void
+  )LLVM");
+  auto *F = M->getFunction("main");
+  auto DFG = DataFlowGraph::fromValue(instructionByName(F, "result"), {});
+  const DataFlowGraph::Node *Input = nullptr;
+  for (auto *Node : DFG.nodes())
+    if (Node->Value == instructionByName(F, "input"))
+      Input = Node;
+  revng_check(Input != nullptr);
+  MockupMemoryOracle MO(M->getDataLayout());
+  revng_check(not DFG.bindAndMaterialize(DFG.getEntryNode(),
+                                         Input,
+                                         MO,
+                                         APInt(64, 0)));
+}
+
 BOOST_AUTO_TEST_CASE(TestConstant) {
 
   checkAdvancedValueInfo(R"LLVM(
