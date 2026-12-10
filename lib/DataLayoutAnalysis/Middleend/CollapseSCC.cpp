@@ -64,9 +64,8 @@ static bool collapseSCCs(LayoutTypeSystem &TS) {
 
       if (LogVerbose.isEnabled()) {
         revng_log(LogVerbose, "# SCC has " << SCC.size() << " elements:");
-        size_t I = 0;
-        for (const LTSN *N : SCC)
-          revng_log(LogVerbose, "  - " << I << ": " << N);
+        for (auto &&[Index, N] : llvm::enumerate(SCC))
+          revng_log(LogVerbose, "  - " << Index << ": " << N);
         revng_log(LogVerbose, "# SCC End");
       }
 
