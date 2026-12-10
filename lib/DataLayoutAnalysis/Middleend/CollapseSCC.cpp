@@ -2,12 +2,11 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
-#include <set>
 #include <type_traits>
 #include <vector>
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/GraphTraits.h"
-#include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/Support/Progress.h"
@@ -18,6 +17,7 @@
 
 #include "DLAStep.h"
 #include "RemoveBackedges.h"
+#include "UnvisitedView.h"
 
 using namespace llvm;
 
@@ -39,10 +39,30 @@ static bool sizeGreater(const LTSN *LHS, const LTSN *RHS) {
 template<typename NodeT>
 static bool collapseSCCs(LayoutTypeSystem &TS) {
 
-  std::set<GraphNodeT> VisitedNodes;
+  // The nodes whose SCC has been found
+  llvm::DenseSet<GraphNodeT> VisitedNodes;
 
   using scc_t = std::vector<GraphNodeT>;
   llvm::SmallVector<scc_t, 0> ToCollapse;
+
+  auto CollectSCC = [&ToCollapse](const std::vector<UnvisitedViewNode> &SCC) {
+    if (LogVerbose.isEnabled()) {
+      revng_log(LogVerbose, "# SCC has " << SCC.size() << " elements:");
+      for (auto &&[Index, Member] : llvm::enumerate(SCC))
+        revng_log(LogVerbose, "  - " << Index << ": " << Member.Node);
+      revng_log(LogVerbose, "# SCC End");
+    }
+
+    // If the SCC is larger than just a single point we track all the nodes
+    // that compose it as EqualityVisitedNodes, and we then add the SCC to the
+    // set of SCC ToCollapse.
+    if (SCC.size() > 1) {
+      scc_t &Nodes = ToCollapse.emplace_back();
+      Nodes.reserve(SCC.size());
+      for (const UnvisitedViewNode &Member : SCC)
+        Nodes.push_back(Member.Node);
+    }
+  };
 
   // We cannot start just from the roots because we cannot exclude that there
   // are loops without entries.
@@ -54,27 +74,15 @@ static bool collapseSCCs(LayoutTypeSystem &TS) {
       continue;
     }
 
-    llvm::scc_iterator<NodeT> I = llvm::scc_begin(NodeT(Node));
-    llvm::scc_iterator<NodeT> E = llvm::scc_end(NodeT(Node));
-    for (const auto &SCC : llvm::make_range(I, E)) {
-      revng_assert(not SCC.empty());
-      if (VisitedNodes.contains(SCC[0]))
-        continue;
-      VisitedNodes.insert(SCC.begin(), SCC.end());
-
-      if (LogVerbose.isEnabled()) {
-        revng_log(LogVerbose, "# SCC has " << SCC.size() << " elements:");
-        for (auto &&[Index, N] : llvm::enumerate(SCC))
-          revng_log(LogVerbose, "  - " << Index << ": " << N);
-        revng_log(LogVerbose, "# SCC End");
-      }
-
-      // If the SCC is larger than just a single point we track all the nodes
-      // that compose it as EqualityVisitedNodes, and we then add the SCC to the
-      // set of SCC ToCollapse.
-      if (SCC.size() > 1)
-        ToCollapse.push_back(SCC);
-    }
+    // Each traversal starts from a node not visited yet, and hides the nodes
+    // visited by the previous traversals: their SCCs have all been found, and
+    // they only reach nodes that have been visited, so they can't be part of a
+    // loop through a node not visited yet. Hiding them only spares walking
+    // through them again, which on large graphs, with many entries into large
+    // subgraphs, is quadratic. The DFS among the other nodes is the same, so
+    // the same SCCs are found, in the same order, with their nodes in the same
+    // order.
+    forEachUnvisitedSCC<NodeT>(Node, VisitedNodes, CollectSCC);
   }
   revng_log(LogVerbose, "## Collapsing " << ToCollapse.size() << " SCCs");
 
