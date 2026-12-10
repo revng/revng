@@ -172,6 +172,7 @@ static bool handleSwitch(SwitchInst *Switch,
   for (auto &NewLabel : NewLabels)
     NewSwitch->addCase(NewLabel.first, NewLabel.second);
 
+  NewSwitch->setDebugLoc(Switch->getDebugLoc());
   Switch->replaceAllUsesWith(NewSwitch);
 
   return true;
