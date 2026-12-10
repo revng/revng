@@ -134,10 +134,10 @@ static bool handleSwitch(SwitchInst *Switch,
   std::map<ConstantInt *, BasicBlock *, ConstantIntLess> NewLabels;
   for (const llvm::APInt &Value : *StartNode->OracleRange) {
     std::optional<MaterializedValue>
-      OldValue = DFG
-                   .materializeOne(const_cast<DataFlowGraph::Node *>(StartNode),
-                                   MO,
-                                   Value);
+      OldValue = DFG.bindAndMaterialize(DFG.getEntryNode(),
+                                        StartNode,
+                                        MO,
+                                        Value);
     if (not OldValue or OldValue->hasSymbol() or OldValue->isMutable()) {
       revng_log(Log,
                 "Have not found materialized value for "

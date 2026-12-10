@@ -131,30 +131,25 @@ public:
     return materializeImpl(N, MO, Results);
   }
 
+  /// Evaluate \p Output with \p Input bound to \p InputValue, without
+  /// modifying the graph. Fail if the result is unavailable or not unique.
   std::optional<MaterializedValue>
-  materializeOne(Node *N,
-                 MemoryOracle &MO,
-                 const llvm::APInt &InputValue) const {
+  bindAndMaterialize(const Node *Output,
+                     const Node *Input,
+                     MemoryOracle &MO,
+                     const llvm::APInt &InputValue) const {
+    auto *InputType = Input->Value->getType();
+    revng_assert(InputType->isIntegerTy(InputValue.getBitWidth()));
     NodeValuesMap Results;
-
-    // Remember the current oracle range for the node.
-    std::optional<ConstantRangeSet> CurrentRange = N->OracleRange;
-    bool CurrentUseOracle = N->UseOracle;
-
-    // Try to get the output for the range with the input value only.
-    N->OracleRange = { InputValue };
-    N->UseOracle = true;
-
-    std::optional<MaterializedValues> Values = materializeImpl(N, MO, Results);
-
-    // Restore the oracle range.
-    N->OracleRange = CurrentRange;
-    N->UseOracle = CurrentUseOracle;
-
-    if (!Values)
+    Results[Input] = MaterializedValues{
+      MaterializedValue::fromConstant(InputValue)
+    };
+    std::optional<MaterializedValues> Values = materializeImpl(Output,
+                                                               MO,
+                                                               Results);
+    if (not Values or Values->size() != 1)
       return std::nullopt;
 
-    revng_assert(Values->size() == 1);
     return (*Values)[0];
   }
 

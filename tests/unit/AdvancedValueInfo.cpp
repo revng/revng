@@ -174,6 +174,58 @@ static MaterializedValue aI64(uint64_t Value) {
   return MaterializedValue::fromConstant(APInt(64, Value));
 }
 
+BOOST_AUTO_TEST_CASE(TestBindAndMaterialize) {
+  LLVMContext C;
+  auto M = loadModule(C, R"LLVM(
+    %selector = load i64, ptr @rdi
+    %offset = shl i64 %selector, 3
+    %address = add i64 %offset, 4096
+    %pointer = inttoptr i64 %address to ptr
+    %loaded = load i64, ptr %pointer
+    %result = add i64 %loaded, %selector
+    ret void
+  )LLVM");
+  Function *F = M->getFunction("main");
+  auto *Selector = instructionByName(F, "selector");
+  auto *Result = instructionByName(F, "result");
+  auto DFG = DataFlowGraph::fromValue(Result, {});
+  DataFlowGraph::Node *Input = nullptr;
+  for (auto *Node : DFG.nodes())
+    if (Node->Value == Selector)
+      Input = Node;
+  revng_check(Input != nullptr);
+
+  MockupMemoryOracle MO(M->getDataLayout());
+  for (uint64_t Value : { 1, 2, 5 }) {
+    auto Materialized = DFG.bindAndMaterialize(DFG.getEntryNode(),
+                                               Input,
+                                               MO,
+                                               APInt(64, Value));
+    revng_check(Materialized.has_value());
+    revng_check(*Materialized == aI64(42 + Value));
+    revng_check(not Input->UseOracle);
+    revng_check(not Input->OracleRange.has_value());
+  }
+
+  // The output is explicit: the same binding can evaluate an intermediate.
+  const DataFlowGraph::Node *Offset = nullptr;
+  for (auto *Node : DFG.nodes())
+    if (Node->Value == instructionByName(F, "offset"))
+      Offset = Node;
+  revng_check(Offset != nullptr);
+  auto Materialized = DFG.bindAndMaterialize(Offset, Input, MO, APInt(64, 2));
+  revng_check(Materialized and *Materialized == aI64(16));
+
+  // A fixed input can be ruled out by a constraint on the result.
+  DFG.getEntryNode()->OracleRange = ConstantRange(APInt(64, 100));
+  revng_check(not DFG.bindAndMaterialize(DFG.getEntryNode(),
+                                         Input,
+                                         MO,
+                                         APInt(64, 1)));
+  revng_check(not Input->UseOracle);
+  revng_check(not Input->OracleRange.has_value());
+}
+
 BOOST_AUTO_TEST_CASE(TestConstant) {
 
   checkAdvancedValueInfo(R"LLVM(
