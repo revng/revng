@@ -45,9 +45,10 @@ public:
 
   MaterializedValue load(uint64_t LoadAddress, unsigned LoadSize) final {
     auto Address = MetaAddress::fromGeneric(Architecture, LoadAddress);
-    return BinaryView.load(Address,
-                           LoadSize,
-                           model::Architecture::isLittleEndian(Architecture));
+    return BinaryView
+      .loadConstant(Address,
+                    LoadSize,
+                    model::Architecture::isLittleEndian(Architecture));
   }
 };
 
@@ -137,7 +138,7 @@ static bool handleSwitch(SwitchInst *Switch,
                    .materializeOne(const_cast<DataFlowGraph::Node *>(StartNode),
                                    MO,
                                    Value);
-    if (not OldValue) {
+    if (not OldValue or OldValue->hasSymbol() or OldValue->isMutable()) {
       revng_log(Log,
                 "Have not found materialized value for "
                   << Value.getZExtValue());
