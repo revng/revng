@@ -2,6 +2,7 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/DepthFirstIterator.h"
 #include "llvm/ADT/GraphTraits.h"
 #include "llvm/ADT/PostOrderIterator.h"
@@ -10,6 +11,7 @@
 #include "revng/ADT/FilteredGraphTraits.h"
 
 #include "DLAStep.h"
+#include "UnvisitedView.h"
 
 namespace dla {
 
@@ -59,6 +61,26 @@ static uint64_t getNumChildrenAtOffset0(const LayoutTypeSystemNode *Parent) {
   return getChildrenAtOffset0(Parent).size();
 }
 
+/// The nodes that are part of a cycle, i.e. of a strongly connected component
+/// of more than one node, looking at all the edges
+static llvm::DenseSet<const LayoutTypeSystemNode *>
+getNodesInCycles(LayoutTypeSystem &TS) {
+  using LTSN = LayoutTypeSystemNode;
+  llvm::DenseSet<const LTSN *> Result;
+  auto CollectCycle = [&Result](const std::vector<UnvisitedViewNode> &SCC) {
+    if (SCC.size() > 1)
+      for (const UnvisitedViewNode &Member : SCC)
+        Result.insert(Member.Node);
+  };
+
+  llvm::DenseSet<LTSN *> Visited;
+  for (LTSN *Start : llvm::nodes(&TS))
+    if (not Visited.contains(Start))
+      forEachUnvisitedSCC<LTSN *>(Start, Visited, CollectCycle);
+
+  return Result;
+}
+
 bool PushDownPointers::runOnTypeSystem(LayoutTypeSystem &TS) {
 
   bool Changed = false;
@@ -66,9 +88,25 @@ bool PushDownPointers::runOnTypeSystem(LayoutTypeSystem &TS) {
   if (VerifyLog.isEnabled())
     revng_assert(TS.verifyDAG());
 
+  // A pointer pushed down below Parent points to a grandparent at offset 0 of
+  // Parent, other than Parent, and is reachable from Parent: it closes a cycle
+  // through Parent. So a Parent that is not part of any cycle has nothing to
+  // push down, and we can skip the visit of everything reachable from it,
+  // which on large graphs, done for every node, is quadratic.
+  //
+  // The cycles are computed once, on the graph at the start: pushing down a
+  // pointer moves it to a node reachable from its former pointee through
+  // instance edges, so nothing becomes reachable that wasn't before, and no
+  // new cycle appears.
+  llvm::DenseSet<const LayoutTypeSystemNode *>
+    NodesInCycles = getNodesInCycles(TS);
+
   for (LayoutTypeSystemNode *Parent : llvm::nodes(&TS)) {
 
     if (isInstanceLeaf(Parent))
+      continue;
+
+    if (not NodesInCycles.contains(Parent))
       continue;
 
     revng_assert(not isPointerNode(Parent));
