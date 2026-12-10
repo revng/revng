@@ -213,8 +213,10 @@ void SimplifySwitch::runOnFunction(const model::Function &ModelFunction) {
       if (not Switch)
         continue;
 
-      if (handleSwitch(Switch, LVI, DFRA, DT, MO))
+      if (handleSwitch(Switch, LVI, DFRA, DT, MO)) {
         Switch->eraseFromParent();
+        LVI.clear(&M);
+      }
     }
   }
 }
