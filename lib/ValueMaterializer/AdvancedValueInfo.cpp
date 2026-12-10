@@ -80,34 +80,12 @@ AdvancedValueInfoMFI::LatticeElement
 AdvancedValueInfoMFI::applyTransferFunction(Label L,
                                             const LatticeElement &E,
                                             mfp::NoExtraState &) const {
-
   revng_log(AVILogger, "   " << L->toString());
   LoggerIndent Indent(AVILogger);
 
   LatticeElement Result = E;
 
   for (Instruction *I : Instructions) {
-    uint32_t BitWidth = I->getType()->getIntegerBitWidth();
-    ConstantRangeSet Range(BitWidth, true);
-
-    SmallSet<Instruction *, 4> Candidates;
-    Candidates.insert(I);
-
-    if (ZeroExtendConstraints) {
-      // Steal constraints from trunc'd versions of this value and use the most
-      // accurate
-      for (User *U : I->users()) {
-        if (auto *Trunc = dyn_cast<TruncInst>(U)) {
-          Candidates.insert(Trunc);
-          for (User *U2 : Trunc->users()) {
-            if (auto *ZExt = dyn_cast<ZExtInst>(U2)) {
-              Candidates.insert(ZExt);
-            }
-          }
-        }
-      }
-    }
-
     if (AVILogger.isEnabled()) {
       AVILogger << "Considering constraints on " << getName(I);
       if (L->Destination != nullptr) {
@@ -120,59 +98,36 @@ AdvancedValueInfoMFI::applyTransferFunction(Label L,
     }
 
     LoggerIndent Indent(AVILogger);
-    for (Instruction *Candidate : Candidates) {
-      revng_log(AVILogger, "Considering " << getName(Candidate));
-      LoggerIndent Indent(AVILogger);
-      if (Candidate->getParent() != L->Source
-          and not DT.dominates(Candidate, L->Source)) {
-        revng_log(AVILogger,
-                  "Skipping " << getName(I) << ": not dominated by "
-                              << getName(L->Source));
-        continue;
-      }
+    if (I->getParent() != L->Source and not DT.dominates(I, L->Source)) {
+      revng_log(AVILogger,
+                "Skipping " << getName(I) << ": not dominated by "
+                            << getName(L->Source));
+      continue;
+    }
 
-      ConstantRangeSet NewRange(Candidate->getType()->getIntegerBitWidth(),
-                                true);
-      if (L->Destination != nullptr) {
-        // TODO: extend DataFlowRangeAnalysis so we no longer need to rely on
-        //       LVI too.
-        NewRange = LVI.getConstantRangeOnEdge(Candidate,
-                                              L->Source,
-                                              L->Destination,
-                                              Context);
+    ConstantRangeSet Range(I->getType()->getIntegerBitWidth(), true);
+    if (L->Destination != nullptr) {
+      // TODO: extend DataFlowRangeAnalysis so we no longer need to rely on
+      //       LVI too.
+      Range = LVI.getConstantRangeOnEdge(I, L->Source, L->Destination, Context);
 
-        auto *Branch = dyn_cast<BranchInst>(L->Source->getTerminator());
-        if (Branch != nullptr and Branch->isConditional()) {
-          BasicBlock *TrueBranch = Branch->getSuccessor(0);
-          BasicBlock *FalseBranch = Branch->getSuccessor(1);
-          if (TrueBranch != FalseBranch) {
-            if (auto MaybeRange = DFRA.visit(*Branch->getCondition(),
-                                             *Candidate)) {
-
-              if (TrueBranch == L->Destination) {
-                NewRange = NewRange & *MaybeRange;
-              } else if (FalseBranch == L->Destination) {
-                NewRange = NewRange & ~*MaybeRange;
-              }
+      auto *Branch = dyn_cast<BranchInst>(L->Source->getTerminator());
+      if (Branch != nullptr and Branch->isConditional()) {
+        BasicBlock *TrueBranch = Branch->getSuccessor(0);
+        BasicBlock *FalseBranch = Branch->getSuccessor(1);
+        if (TrueBranch != FalseBranch) {
+          if (auto MaybeRange = DFRA.visit(*Branch->getCondition(), *I)) {
+            if (TrueBranch == L->Destination) {
+              Range = Range & *MaybeRange;
+            } else if (FalseBranch == L->Destination) {
+              Range = Range & ~*MaybeRange;
             }
           }
         }
-      } else {
-        NewRange = LVI.getConstantRange(Candidate, L->Source->getTerminator());
       }
-
-      if (AVILogger.isEnabled()) {
-        AVILogger << "Range: ";
-        NewRange.dump(AVILogger);
-        AVILogger << DoLog;
-      }
-
-      if (NewRange.size().getLimitedValue() < Range.size().getLimitedValue())
-        Range = NewRange;
+    } else {
+      Range = LVI.getConstantRange(I, L->Source->getTerminator());
     }
-    // Ensure our range is of the right size
-    auto Old = Range;
-    Range.sextOrTrunc(BitWidth);
 
     if (AVILogger.isEnabled()) {
       AVILogger << "Range for " << getName(I) << ": ";
@@ -205,8 +160,7 @@ runAVI(const DataFlowGraph &DFG,
        llvm::Instruction *Context,
        const llvm::DominatorTree &DT,
        llvm::LazyValueInfo &LVI,
-       DataFlowRangeAnalysis &DFRA,
-       bool ZeroExtendConstraints) {
+       DataFlowRangeAnalysis &DFRA) {
   using namespace llvm;
 
   //
@@ -304,12 +258,7 @@ runAVI(const DataFlowGraph &DFG,
   revng_assert(InitialNodes.size() > 0);
 
   // Run MFP
-  AdvancedValueInfoMFI AVIMFI(LVI,
-                              DFRA,
-                              DT,
-                              Context,
-                              Targets,
-                              ZeroExtendConstraints);
+  AdvancedValueInfoMFI AVIMFI(LVI, DFRA, DT, Context, Targets);
 
   AdvancedValueInfoMFI::LatticeElement ExtremalValue;
   for (Instruction *I : Targets)

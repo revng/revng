@@ -235,6 +235,33 @@ end:
                                aI64(8) } } });
 }
 
+BOOST_AUTO_TEST_CASE(TestTruncatedBounds) {
+  // A bound on the low bits constrains the zero-extended truncation, but not
+  // the original value: for example, 0x100000002 passes the same check as 2.
+  checkAdvancedValueInfo(R"LLVM(
+  %wide = load i64, ptr @rdi
+  %low = trunc i64 %wide to i32
+  %cmp = icmp ult i32 %low, 6
+  br i1 %cmp, label %smaller, label %end
+
+smaller:
+  %extended = zext i32 %low to i64
+  store i64 %wide, ptr @pc
+  store i64 %extended, ptr @pc
+  br label %end
+
+end:
+  ret void
+)LLVM",
+                         { { "extended",
+                             { aI64(0),
+                               aI64(1),
+                               aI64(2),
+                               aI64(3),
+                               aI64(4),
+                               aI64(5) } } });
+}
+
 BOOST_AUTO_TEST_CASE(TestPhi) {
   checkAdvancedValueInfo(R"LLVM(
   br label %start

@@ -35,21 +35,18 @@ private:
   const llvm::DominatorTree &DT;
   llvm::Instruction *Context;
   llvm::SmallPtrSetImpl<llvm::Instruction *> &Instructions;
-  bool ZeroExtendConstraints = false;
 
 public:
   AdvancedValueInfoMFI(llvm::LazyValueInfo &LVI,
                        DataFlowRangeAnalysis &DFRA,
                        const llvm::DominatorTree &DT,
                        llvm::Instruction *Context,
-                       InstructionsSet &Instructions,
-                       bool ZeroExtendConstraints) :
+                       InstructionsSet &Instructions) :
     LVI(LVI),
     DFRA(DFRA),
     DT(DT),
     Context(Context),
-    Instructions(Instructions),
-    ZeroExtendConstraints(ZeroExtendConstraints) {}
+    Instructions(Instructions) {}
 
 public:
   LatticeElement combineValues(const LatticeElement &LHS,
@@ -79,8 +76,7 @@ runAVI(const DataFlowGraph &DFG,
        llvm::Instruction *Context,
        const llvm::DominatorTree &DT,
        llvm::LazyValueInfo &LVI,
-       DataFlowRangeAnalysis &DFRA,
-       bool ZeroExtendConstraints);
+       DataFlowRangeAnalysis &DFRA);
 
 template<>
 void mfp::dump(llvm::raw_ostream &Stream,
