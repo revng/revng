@@ -421,20 +421,24 @@ MaterializedValue JumpTargetManager::readFromPointer(MetaAddress LoadAddress,
   unsigned MatchCount = 0;
   MaterializedValue Result;
 
-  // Check dynamic functions-related relocations
-  for (const model::DynamicFunction &Function :
-       Model->ImportedDynamicFunctions()) {
-    for (const model::Relocation &Relocation : Function.Relocations()) {
-      uint64_t Addend = Relocation.Addend();
-      uint64_t RelocationSize = Relocation.Size();
-      if (LoadAddress == Relocation.Address() and LoadSize == RelocationSize) {
+  // Only the relocations applying at LoadAddress can match
+  auto RelocationsIt = RelocationsByAddress.find(LoadAddress);
+  if (RelocationsIt != RelocationsByAddress.end()) {
+    for (auto [Relocation, Owner] : RelocationsIt->second) {
+      if (LoadSize != Relocation->Size())
+        continue;
+
+      uint64_t Addend = Relocation->Addend();
+      if (isa<const model::DynamicFunction *>(Owner)) {
+        // Dynamic function-related relocation
+        const auto &Function = *cast<const model::DynamicFunction *>(Owner);
         revng_log(ReadFromPointerLog,
                   "Found a DynamicFunction relocation:\n"
-                    << Relocation.toString());
+                    << Relocation->toString());
 
         // TODO: add this to model verify
         revng_assert(not StringRef(Function.Name()).contains('\0'));
-        if (Relocation.Type() == model::RelocationType::Absolute) {
+        if (Relocation->Type() == model::RelocationType::Absolute) {
           Result = MaterializedValue::fromSymbol(Function.Name(),
                                                  NewAPInt(Addend));
         } else {
@@ -442,25 +446,18 @@ MaterializedValue JumpTargetManager::readFromPointer(MetaAddress LoadAddress,
           Result = MaterializedValue::invalid();
         }
         ++MatchCount;
-      }
-    }
-  }
-
-  // Check segment-related relocations
-  for (const model::Segment &Segment : Model->Segments()) {
-    for (const model::Relocation &Relocation : Segment.Relocations()) {
-      uint64_t Addend = Relocation.Addend();
-      uint64_t RelocationSize = Relocation.Size();
-      if (LoadAddress == Relocation.Address() and LoadSize == RelocationSize) {
+      } else {
+        // Segment-related relocation
+        const auto &Segment = *cast<const model::Segment *>(Owner);
         MetaAddress Address = Segment.StartAddress() + Addend;
         if (Address.isValid()) {
           revng_log(ReadFromPointerLog,
                     "Found a Segment relocation:\n"
-                      << Relocation.toString());
+                      << Relocation->toString());
           APInt Value = NewAPInt(Address.address());
 
           // A PC-relative relocation writes the distance from where it applies
-          if (Relocation.Type() == model::RelocationType::PCRelative)
+          if (Relocation->Type() == model::RelocationType::PCRelative)
             Value -= NewAPInt(LoadAddress.address());
 
           if (BinaryView.isReadOnly(LoadAddress, LoadSize))
@@ -532,6 +529,8 @@ JumpTargetManager::JumpTargetManager(Function *TheFunction,
   // Collect executable ranges from the model
   ExecutableRanges = Model->executableRanges();
 
+  indexRelocations();
+
   if (RegisterJTLog.isEnabled()) {
     RegisterJTLog << "Executable ranges:\n";
     for (const auto &Range : ExecutableRanges) {
@@ -602,6 +601,19 @@ void JumpTargetManager::harvestGlobalData() {
   revng_log(JTCountLog,
             "JumpTargets found in global data: " << std::dec
                                                  << Unexplored.size());
+}
+
+void JumpTargetManager::indexRelocations() {
+  for (const model::DynamicFunction &Function :
+       Model->ImportedDynamicFunctions())
+    for (const model::Relocation &Relocation : Function.Relocations())
+      RelocationsByAddress[Relocation.Address()].push_back({ &Relocation,
+                                                             &Function });
+
+  for (const model::Segment &Segment : Model->Segments())
+    for (const model::Relocation &Relocation : Segment.Relocations())
+      RelocationsByAddress[Relocation.Address()].push_back({ &Relocation,
+                                                             &Segment });
 }
 
 void JumpTargetManager::findRelocatedCodePointers() {

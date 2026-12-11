@@ -40,6 +40,10 @@ private:
   FunctionTags::TagsSet Tags;
   Factory TheFactory = nullptr;
 
+  /// When set, a function with this tag that's not in the pool yet is looked
+  /// up by name in the module, see `initializeFromName`
+  const FunctionTags::Tag *LazyTag = nullptr;
+
 public:
   OpaqueFunctionsPool(llvm::Module *M,
                       bool PurgeOnDestruction,
@@ -93,11 +97,12 @@ public:
 
     revng_assert(TheFactory != nullptr);
 
-    Function *F = nullptr;
     auto It = Pool.find(Key);
     if (It != Pool.end()) {
-      F = It->second;
-    } else {
+      return It->second;
+
+    Function *F = lookUpLazily(Key);
+    if (F == nullptr) {
       F = &TheFactory(M, Key);
 
       // At this stage we only want external linkage
@@ -106,9 +111,9 @@ public:
       F->setAttributes(AttributeSets);
       F->setMemoryEffects(MemoryEffects);
       Tags.set(F);
-      Pool.insert(It, { Key, F });
     }
 
+    Pool.insert(It, { Key, F });
     return F;
   }
 
@@ -117,17 +122,24 @@ public:
     using namespace llvm;
     revng_assert(TheFactory == nullptr);
 
-    Function *F = nullptr;
-    auto It = Pool.find(Key);
-    if (It != Pool.end()) {
-      F = It->second;
-    } else {
-      F = Function::Create(FT, GlobalValue::ExternalLinkage, Name, M);
-      F->setAttributes(AttributeSets);
-      F->setMemoryEffects(MemoryEffects);
-      Tags.set(F);
+    auto Get = [&]() {
+      auto It = Pool.find(Key);
+      if (It != Pool.end())
+        return It->second;
+
+      Function *F = lookUpLazily(Key);
+      if (F == nullptr) {
+        F = Function::Create(FT, GlobalValue::ExternalLinkage, Name, M);
+        F->setAttributes(AttributeSets);
+        F->setMemoryEffects(MemoryEffects);
+        Tags.set(F);
+      }
+
       Pool.insert(It, { Key, F });
-    }
+      return F;
+    };
+
+    Function *F = Get();
 
     // Ensure the function we're returning is as expected
     revng_assert(F->getFunctionType() == FT);
@@ -172,13 +184,34 @@ public:
     }
   }
 
-  /// Initialize the pool with all the functions in M that match the tag TheTag,
-  /// using the type of the ArgNo-th argument as key.
+  /// Make the pool use the functions in M that match the tag TheTag, using
+  /// their name as key: the keys must be function names.
+  ///
+  /// Rather than going through all the functions of the module now, each one
+  /// is looked up by name, in the module's symbol table, when it's first
+  /// requested, so this costs nothing when the pool isn't used. As a
+  /// consequence, iterating the pool only shows the functions requested so far.
   void initializeFromName(const FunctionTags::Tag &TheTag)
     requires std::is_same_v<KeyT, std::string>
   {
-    for (llvm::Function &F : TheTag.functions(M))
-      record(F.getName().str(), &F);
+    revng_assert(LazyTag == nullptr);
+    LazyTag = &TheTag;
+  }
+
+private:
+  // TODO: We should promote the concept of a function pool being identified by
+  //       name to a first class citizen.
+  llvm::Function *lookUpLazily(const KeyT &Key) const {
+    if constexpr (std::is_same_v<KeyT, std::string>) {
+      if (LazyTag != nullptr) {
+        if (llvm::Function *F = M->getFunction(Key)) {
+          revng_assert(LazyTag->isTagOf(F));
+          return F;
+        }
+      }
+    }
+
+    return nullptr;
   }
 };
 

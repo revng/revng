@@ -6,6 +6,10 @@
 
 #define BOOST_TEST_MODULE KeyedObjectsContainers
 bool init_unit_test();
+#include <algorithm>
+#include <functional>
+#include <vector>
+
 #include "boost/test/unit_test.hpp"
 
 #include "revng/ADT/MutableSet.h"
@@ -143,6 +147,32 @@ void testSet() {
   revng_check(Set[0x1100].value() == 0x2222);
   revng_check(Set[0x900].value() == 0x3333);
 
+  // Test batches whose elements all come after the existing ones, including
+  // the same key twice (the last one wins), and an empty batch
+  {
+    size_t SizeBefore = Set.size();
+    {
+      auto Inserter = Set.batch_insert_or_assign();
+      Inserter.insert_or_assign({ 0x5000, 0x1 });
+      Inserter.insert_or_assign({ 0x4000, 0x2 });
+      Inserter.insert_or_assign({ 0x5000, 0x3 });
+    }
+    {
+      auto Inserter = Set.batch_insert();
+      Inserter.insert({ 0x6000, 0x4 });
+    }
+    { auto Inserter = Set.batch_insert(); }
+    revng_check(Set.size() == SizeBefore + 3);
+
+    std::vector<uint64_t> Keys;
+    for (const Element &SE : Set)
+      Keys.push_back(SE.key());
+    revng_check(std::is_sorted(Keys.begin(), Keys.end()));
+    revng_check(Set.find(0x4000)->value() == 0x2);
+    revng_check(Set.find(0x5000)->value() == 0x3);
+    revng_check(Set.find(0x6000)->value() == 0x4);
+  }
+
   // Test clear
   Set.clear();
 
@@ -201,6 +231,74 @@ BOOST_AUTO_TEST_CASE(TestUniqueLast) {
 
   Vector Expected = { { 1, 3 }, { 2, 3 } };
   revng_check(TheVector == Expected);
+}
+
+/// An element that fails a check when it is move-assigned to itself.
+/// `unique_last` and `SortedVector` must never do that: it leaves standard
+/// library types in a valid but unspecified state (e.g., libc++ empties a
+/// `std::string`), and so the elements that contain them.
+struct NoSelfMove {
+  int Key = 0;
+  int Value = 0;
+
+  NoSelfMove(int Key, int Value) : Key(Key), Value(Value) {}
+  NoSelfMove(const NoSelfMove &) = default;
+  NoSelfMove(NoSelfMove &&) = default;
+  NoSelfMove &operator=(const NoSelfMove &) = default;
+  NoSelfMove &operator=(NoSelfMove &&Other) {
+    revng_check(this != &Other, "Self-move-assignment");
+    Key = Other.Key;
+    Value = Other.Value;
+    return *this;
+  }
+
+  bool operator==(const NoSelfMove &) const = default;
+};
+
+template<>
+struct KeyedObjectTraits<NoSelfMove> {
+  static int key(const NoSelfMove &Element) { return Element.Key; }
+  static NoSelfMove fromKey(int Key) { return NoSelfMove(Key, 0); }
+};
+
+BOOST_AUTO_TEST_CASE(TestUniqueLastDoesNotSelfMove) {
+  using Vector = std::vector<NoSelfMove>;
+
+  // Distinct keys before the duplicate: those elements are already in place
+  Vector TheVector = { { 1, 1 }, { 2, 1 }, { 3, 1 }, { 3, 2 }, { 4, 1 } };
+
+  auto SameKey = [](const NoSelfMove &LHS, const NoSelfMove &RHS) {
+    return LHS.Key == RHS.Key;
+  };
+
+  TheVector.erase(unique_last(TheVector.begin(), TheVector.end(), SameKey),
+                  TheVector.end());
+
+  Vector Expected = { { 1, 1 }, { 2, 1 }, { 3, 2 }, { 4, 1 } };
+  revng_check(TheVector == Expected);
+}
+
+BOOST_AUTO_TEST_CASE(TestSortedVectorInsertOrAssignDoesNotSelfMove) {
+  using Vector = std::vector<NoSelfMove>;
+  auto Contents = [](const SortedVector<NoSelfMove> &SV) {
+    return Vector(SV.begin(), SV.end());
+  };
+
+  // The initializer list constructor uses `batch_insert_or_assign`
+  SortedVector<NoSelfMove> TheVector{ { 3, 1 }, { 1, 1 }, { 2, 1 } };
+  revng_check(Contents(TheVector) == Vector({ { 1, 1 }, { 2, 1 }, { 3, 1 } }));
+
+  // A batch that needs a merge, replaces an existing key and contains a key
+  // twice: the last one wins
+  {
+    auto Inserter = TheVector.batch_insert_or_assign();
+    Inserter.insert_or_assign({ 5, 1 });
+    Inserter.insert_or_assign({ 2, 2 });
+    Inserter.insert_or_assign({ 4, 1 });
+    Inserter.insert_or_assign({ 5, 2 });
+  }
+  Vector Expected = { { 1, 1 }, { 2, 2 }, { 3, 1 }, { 4, 1 }, { 5, 2 } };
+  revng_check(Contents(TheVector) == Expected);
 }
 
 template<template<typename...> class T>

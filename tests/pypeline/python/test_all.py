@@ -12,9 +12,9 @@ from typing import Generator, Optional, TypeVar, Union
 
 import pytest
 from pipebox import AddRootStuffAnalysis, ChildDictContainer, DictModel, GeneratorPipe
-from pipebox import GeneratorPipeWithInvalidation, InPlacePipe, MyKind, MyObjectID, NullAnalysis
-from pipebox import PurgeAllAnalysis, PurgeOneAnalysis, RootDictContainer, SameKindPipe
-from pipebox import ToHigherKindPipe, ToLowerKindPipe
+from pipebox import GeneratorPipeWithInvalidation, InPlacePipe, InPlaceWithRootPipe, MyKind
+from pipebox import MyObjectID, NullAnalysis, PurgeAllAnalysis, PurgeOneAnalysis
+from pipebox import RootDictContainer, SameKindPipe, ToHigherKindPipe, ToLowerKindPipe
 
 from revng.pypeline import initialize_pypeline
 from revng.pypeline.container import ContainerDeclaration
@@ -138,6 +138,15 @@ def test_pipe_prerequisites_for(model) -> None:
 
     pipe = ToHigherKindPipe()
     result = pipe.prerequisites_for(model, [empty_root_set, one_two_three])
+    assert result == [root, empty_child_set]
+
+    one = ObjectSet(MyKind.CHILD, {MyObjectID(MyKind.CHILD, "one")})
+    pipe = InPlaceWithRootPipe()
+    result = pipe.prerequisites_for(model, [root, one])
+    assert result == [root, one]
+    result = pipe.prerequisites_for(model, [empty_root_set, one])
+    assert result == [root, one]
+    result = pipe.prerequisites_for(model, [root, empty_child_set])
     assert result == [root, empty_child_set]
 
 

@@ -185,20 +185,33 @@ OutlinedFunction CFGAnalyzer::outline(const MetaAddress &Entry) {
 
   OutlinedFunction Result = Outliner.outline(Entry, &Summarizer);
 
-  // Make sure we start a new block before a PreCallHook
-  auto IsFirst = [](llvm::Instruction *I) {
-    return I->getParent()->getFirstNonPHI() == I;
+  // Split the block before each instruction satisfying the predicate.
+  auto SplitBefore = [&Result](auto Predicate) {
+    auto IsFirst = [](llvm::Instruction *I) {
+      return I->getParent()->getFirstNonPHI() == I;
+    };
+
+    llvm::SmallVector<llvm::Instruction *> ToSplit;
+    for (llvm::Instruction &I : llvm::instructions(Result.Function.get()))
+      if (Predicate(&I) and not IsFirst(&I))
+        ToSplit.push_back(&I);
+
+    for (llvm::Instruction *I : ToSplit)
+      I->getParent()->splitBasicBlock(I);
   };
-  for (llvm::CallBase *Call : callers(PreCallHook.get()))
-    if (not IsFirst(Call))
-      Call->getParent()->splitBasicBlock(Call);
+
+  // Make sure we start a new block before a PreCallHook
+  SplitBefore([this](llvm::Instruction *I) {
+    return isCallTo(I, PreCallHook.get());
+  });
 
   // Make sure we start a new block for each jump target
   std::optional NewPC = NewPCHelper.get(M);
   revng_assert(NewPC.has_value());
-  for (IRHelperCall<NewPCArgument> Call : NewPC->callers())
-    if (startsBasicBlock(Call) and not IsFirst(Call.call()))
-      Call.call()->getParent()->splitBasicBlock(Call.call());
+  SplitBefore([&NewPC](llvm::Instruction *I) {
+    std::optional Call = NewPC->getCall(I);
+    return Call.has_value() and startsBasicBlock(*Call);
+  });
 
   return Result;
 }

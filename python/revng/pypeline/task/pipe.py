@@ -114,13 +114,27 @@ class Pipe(ABC):
         # List of empty requests, one per argument
         result = [ObjectSet(decl.container_type.kind, set()) for decl in self.arguments]
 
-        # Cross-contaminate inputs and outputs
+        # Collect the requests on the containers this pipe actually writes. Only
+        # this set of requests is cross-contaminated into the containers the
+        # pipe reads. This assumes that no pipe needs objects from them other
+        # than the ones it writes, their ancestors and their descendants.
+        produced = [
+            object_list
+            for decl, object_list in zip(self.arguments, requests)
+            if decl.access != TaskArgumentAccess.READ
+        ]
+
         for idx, decl in enumerate(self.arguments):
             # We must fill the readable containers
             if decl.access == TaskArgumentAccess.WRITE:
                 continue
 
-            for object_list in requests:
+            # Pass the requests on read-only containers back unchanged
+            if decl.access == TaskArgumentAccess.READ:
+                result[idx].update(requests[idx])
+
+            # Cross-contaminate inputs and outputs
+            for object_list in produced:
                 result[idx].update(
                     model.move_to_kind(
                         object_list,

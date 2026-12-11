@@ -1506,16 +1506,22 @@ inline void linkModules(std::unique_ptr<llvm::Module> &&Source,
   linkModules(std::move(Source), Destination, std::nullopt);
 }
 
-/// Clone the module with the `Action` function dictating what should be done
-/// for each GlobalValue in the module.
+/// Clone the global values of \p Module listed in \p Globals, with their
+/// definition if \p ShouldCloneDefinition says so, as declarations otherwise
+/// (see llvm::CloneModuleSubset): the other global values are omitted without
+/// being visited, so the cost depends on \p Globals and on what is cloned, not
+/// on the size of \p Module. For each kind of global value, the clone has them
+/// in the order of \p Globals.
 /// This requires the source module to be writable in order to guarantee that
 /// the metadata attached to the cloned functions is also preserved.
 std::unique_ptr<llvm::Module>
-cloneFiltered(llvm::Module &Module,
-              llvm::function_ref<llvm::CloneAction(const llvm::GlobalValue *)>
-                Action);
+cloneSubset(llvm::Module &Module,
+            llvm::ArrayRef<const llvm::GlobalValue *> Globals,
+            llvm::function_ref<bool(const llvm::GlobalValue *)>
+              ShouldCloneDefinition);
 
-// Shortcut for the above with a set of functions to clone
+/// Clone the whole of \p Module, except for the bodies of the functions not in
+/// \p ToClone, which become declarations
 std::unique_ptr<llvm::Module>
 cloneFiltered(llvm::Module &Module, std::set<const llvm::Function *> &ToClone);
 

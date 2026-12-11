@@ -4,6 +4,11 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include <cstdint>
+#include <string>
+#include <tuple>
+#include <vector>
+
 #include "llvm/Support/Error.h"
 
 #include "revng/Model/Binary.h"
@@ -48,6 +53,21 @@ public:
   }
 
   Model clone() const { return *this; }
+
+  /// The project's binaries (`/Binaries`) as (index, hash, canonical path,
+  /// size), in index order. Reading just the binaries doesn't require
+  /// deserializing the entire model.
+  std::vector<std::tuple<uint64_t, std::string, std::string, uint64_t>>
+  binaries() const {
+    std::vector<std::tuple<uint64_t, std::string, std::string, uint64_t>>
+      Result;
+    for (const model::BinaryIdentifier &Binary : TheModel->Binaries())
+      Result.emplace_back(Binary.Index(),
+                          Binary.Hash(),
+                          Binary.CanonicalPath(),
+                          Binary.Size());
+    return Result;
+  }
 
   std::set<ObjectID> children(const ObjectID &Obj, Kind Kind) const {
     if (Obj.kind() == Kinds::Binary and Kind == Kinds::Function) {

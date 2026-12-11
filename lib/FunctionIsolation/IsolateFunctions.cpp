@@ -419,7 +419,7 @@ void Isolate::handleAnyPCJumps(efa::OutlinedFunction &Outlined,
 
 } // namespace revng::pypeline::piperuns
 
-/// Helper class that wraps `llvm::cloneModule` and specializes in the case
+/// Helper class that wraps `llvm::cloneSubset` and specializes in the case
 /// where a single function needs to be cloned. It will analyze the function to
 /// be cloned and only copy across declarations of the needed functions/globals
 /// needed for the body of the function to be valid. When cloning it also tries
@@ -436,6 +436,16 @@ private:
   llvm::Module &Module;
 
   std::set<const llvm::GlobalVariable *> IgnorableGVs;
+
+  /// Position of each global value in Module (global variables, then
+  /// functions, aliases and ifuncs), to list the ones to clone in that order,
+  /// which is deterministic. Splitting only drops function bodies, so positions
+  /// don't change.
+  llvm::DenseMap<const llvm::GlobalValue *, unsigned> Positions;
+
+  /// The global values cloned into every module, in module order: the global
+  /// variables neither ignorable nor declarations, the aliases and the ifuncs
+  std::vector<const llvm::GlobalValue *> AlwaysCloned;
 
 public:
   MinimalModuleCloner(const model::Binary &Binary, llvm::Module &Module) :
@@ -470,6 +480,22 @@ public:
           or (FunctionTags::CSV.isTagOf(&GV) and not IsRegister(GV)))
         IgnorableGVs.insert(&GV);
     }
+
+    for (const llvm::GlobalVariable &GV : Module.globals()) {
+      Positions[&GV] = Positions.size();
+      if (not IgnorableGVs.contains(&GV) and not GV.isDeclaration())
+        AlwaysCloned.push_back(&GV);
+    }
+    for (const llvm::Function &F : Module.functions())
+      Positions[&F] = Positions.size();
+    for (const llvm::GlobalAlias &GA : Module.aliases()) {
+      Positions[&GA] = Positions.size();
+      AlwaysCloned.push_back(&GA);
+    }
+    for (const llvm::GlobalIFunc &GI : Module.ifuncs()) {
+      Positions[&GI] = Positions.size();
+      AlwaysCloned.push_back(&GI);
+    }
   }
 
   std::unique_ptr<llvm::Module> cloneModule(llvm::Function &Function) {
@@ -502,32 +528,46 @@ public:
 
     auto Visited = Worklist.visited();
 
-    auto ActionFunction =
-      [this, &Visited, &CalledFunctions, &UsedGVs](const GlobalValue *V) {
-        auto *GV = dyn_cast<llvm::GlobalVariable>(V);
-        if (GV != nullptr) {
-          if (UsedGVs.contains(GV))
-            return CloneAction::Clone;
-          else if (IgnorableGVs.contains(GV) or GV->isDeclaration())
-            return CloneAction::Omit;
-          else
-            return CloneAction::Clone;
-        }
+    // List the global values to clone, in module order. The other global
+    // values are omitted:
+    //
+    // * global variables: the used ones, and the ones neither ignorable nor
+    //   declarations, are cloned;
+    // * functions: the visited ones are cloned, the other called ones are
+    //   declared;
+    // * aliases and ifuncs are cloned.
+    //
+    // Only these are visited, instead of every global value of Module.
+    std::vector<const GlobalValue *> Globals;
+    llvm::append_range(Globals, AlwaysCloned);
+    for (const llvm::GlobalVariable *GV : UsedGVs)
+      if (IgnorableGVs.contains(GV) or GV->isDeclaration())
+        Globals.push_back(GV);
+    llvm::append_range(Globals, Visited);
+    for (const llvm::Function *F : CalledFunctions)
+      if (not Visited.contains(F))
+        Globals.push_back(F);
 
-        auto *F = dyn_cast<llvm::Function>(V);
-        if (F != nullptr) {
-          if (Visited.contains(F))
-            return CloneAction::Clone;
-          else if (CalledFunctions.contains(F))
-            return CloneAction::MakeDeclaration;
-          else
-            return CloneAction::Omit;
-        }
+    // The order of Globals is the order of the global values in the clone, but
+    // the sets above are ordered by pointer: sort Globals in module order, so
+    // that the clone is deterministic.
+    auto Position = [this](const GlobalValue *GV) {
+      auto It = Positions.find(GV);
+      revng_assert(It != Positions.end());
+      return It->second;
+    };
+    llvm::sort(Globals,
+               [&Position](const GlobalValue *LHS, const GlobalValue *RHS) {
+                 return Position(LHS) < Position(RHS);
+               });
 
-        return CloneAction::Clone;
-      };
+    // Only the called functions that weren't visited become declarations
+    auto ShouldCloneDefinition = [&Visited](const GlobalValue *GV) {
+      auto *F = dyn_cast<llvm::Function>(GV);
+      return F == nullptr or Visited.contains(F);
+    };
 
-    auto New = cloneFiltered(Module, ActionFunction);
+    auto New = cloneSubset(Module, Globals, ShouldCloneDefinition);
     revng::verify(New.get());
     return New;
   }

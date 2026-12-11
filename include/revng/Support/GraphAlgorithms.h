@@ -321,8 +321,52 @@ findReachableNodes(GraphT Source, GraphT Stop = nullptr) {
   return findReachableNodesImpl<GraphT, GT>(Source, Stop);
 }
 
+namespace revng::detail {
+
+/// Returns the nodes of \p Nodes, in their order, that can be reached from \p
+/// Start following the edges of \p GT, without leaving \p Nodes and without
+/// entering \p Avoid.
+template<class GT>
+llvm::SmallSetVector<typename GT::NodeRef, 4>
+reachableWithin(const llvm::SmallSetVector<typename GT::NodeRef, 4> &Nodes,
+                typename GT::NodeRef Start,
+                typename GT::NodeRef Avoid) {
+  using NodeRef = typename GT::NodeRef;
+  revng_assert(not Nodes.contains(Start));
+
+  // Only used for lookups
+  llvm::SmallPtrSet<NodeRef, 16> Reached;
+  llvm::SmallVector<NodeRef, 16> Worklist;
+  Reached.insert(Start);
+  Worklist.push_back(Start);
+  while (not Worklist.empty()) {
+    NodeRef Node = Worklist.pop_back_val();
+    for (NodeRef Child :
+         llvm::make_range(GT::child_begin(Node), GT::child_end(Node))) {
+      if (Child != Avoid and Nodes.contains(Child)
+          and Reached.insert(Child).second) {
+        Worklist.push_back(Child);
+      }
+    }
+  }
+
+  llvm::SmallSetVector<NodeRef, 4> Result;
+  for (NodeRef Node : Nodes)
+    if (Reached.contains(Node))
+      Result.insert(Node);
+
+  return Result;
+}
+
+} // namespace revng::detail
+
 /// The `nodesBetween` primitive, collects all the nodes present on any path
 /// that connects the `Source` node and the `Target` node.
+///
+/// The nodes are the intersection of a forward visit from `Source` and a
+/// backward visit from `Target`. One of the two can be much larger than the
+/// other (e.g., a visit reaching a dispatcher can cover the whole graph), so
+/// each visit costs about as much as the smaller of the two.
 /// \return Note that the return value is a `SmallSetVector`, so we have
 ///         additional guarantees about the deterministic iteration order over
 ///         the returned set
@@ -333,23 +377,62 @@ nodesBetweenImpl(GraphT Source, GraphT Target) {
   using BGT = llvm::GraphTraits<llvm::Inverse<GraphDirection>>;
   using NodeRef = typename FGT::NodeRef;
   using SmallSetVector = llvm::SmallSetVector<NodeRef, 4>;
+  using revng::detail::reachableWithin;
 
   // We cannot perform a `nodesBetween` search either starting from a null
   // `Source` or ending in a null `Target`
   revng_assert(Source != nullptr);
   revng_assert(Target != nullptr);
 
-  // Perform the forward DFS visit, stopping at the `Target` node
-  SmallSetVector ForwardDFSNodes = findReachableNodes<NodeRef, FGT>(Source,
-                                                                    Target);
+  // The forward DFS visit, stopping at the `Target` node, and the backward DFS
+  // visit, stopping at the `Source` node, as `findReachableNodes` performs
+  // them. Advance them in lockstep, until one of them is complete.
+  using ExtType = llvm::df_iterator_default_set<NodeRef>;
+  using ForwardDFS = llvm::df_iterator<NodeRef, ExtType, false, FGT>;
+  using BackwardDFS = llvm::df_iterator<NodeRef, ExtType, false, BGT>;
+  ExtType ForwardStop;
+  ForwardStop.insert(Target);
+  ExtType BackwardStop;
+  BackwardStop.insert(Source);
 
-  // Perform the backward DFS visit, stopping at the `Source` node
-  SmallSetVector BackwardDFSNodes = findReachableNodes<NodeRef, BGT>(Target,
-                                                                     Source);
+  // Each iterator gets its own copy of the set of nodes to skip
+  auto ForwardIt = ForwardDFS::begin(Source, ForwardStop);
+  auto ForwardEnd = ForwardDFS::end(Source);
+  auto BackwardIt = BackwardDFS::begin(Target, BackwardStop);
+  auto BackwardEnd = BackwardDFS::end(Target);
 
-  // Perform the set intersection between the forward and backward set nodes
-  SmallSetVector Result = llvm::set_intersection(ForwardDFSNodes,
-                                                 BackwardDFSNodes);
+  SmallSetVector ForwardDFSNodes;
+  SmallSetVector BackwardDFSNodes;
+  while (ForwardIt != ForwardEnd and BackwardIt != BackwardEnd) {
+    ForwardDFSNodes.insert(*ForwardIt);
+    ++ForwardIt;
+    BackwardDFSNodes.insert(*BackwardIt);
+    ++BackwardIt;
+  }
+  bool ForwardComplete = ForwardIt == ForwardEnd;
+  bool BackwardComplete = BackwardIt == BackwardEnd;
+
+  // Compute the intersection of the two visits. `set_intersection` iterates
+  // over the second set, unless the first one is strictly smaller, and the
+  // result follows its order.
+  //
+  // If only one visit is complete, the other one is strictly larger, so the
+  // result follows the order of the complete one, and there's no need to
+  // complete the other one. A node `N` in both visits is on a path from
+  // `Source` to `Target`, made of a path to `N` that avoids `Target` and a path
+  // from `N` that avoids `Source`. Taking both parts without repeated nodes,
+  // every node on it, other than `Source` and `Target`, is in both visits too.
+  // Therefore, the nodes of the complete visit that are also in the other one
+  // are those reached by a visit from the other end that never leaves the
+  // complete visit, nor enters the node where the complete visit started.
+  SmallSetVector Result;
+  if (ForwardComplete and BackwardComplete) {
+    Result = llvm::set_intersection(ForwardDFSNodes, BackwardDFSNodes);
+  } else if (ForwardComplete) {
+    Result = reachableWithin<BGT>(ForwardDFSNodes, Target, Source);
+  } else {
+    Result = reachableWithin<FGT>(BackwardDFSNodes, Source, Target);
+  }
 
   // Corner case handling
   if (not Result.empty()) {
