@@ -96,6 +96,7 @@ public:
   }
 
 public:
+  auto &dataFlowGraph() { return DataFlowGraph; }
   const auto &dataFlowGraph() const { return DataFlowGraph; }
   const auto &oracleConstraints() const { return OracleConstraints; }
   const auto &mfiResult() const { return MFIResults; }
