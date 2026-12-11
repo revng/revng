@@ -55,7 +55,7 @@ static unsigned roundWidth(unsigned Required, unsigned Original) {
 }
 
 RewritePlan RewritePlan::create(Instruction &I,
-                                unsigned Demand,
+                                const APInt &Demand,
                                 const SCCPValueRanges &Ranges) {
   // Comparisons preserve the operands' values, rather than their low bits.
   if (auto *Compare = dyn_cast<ICmpInst>(&I)) {
@@ -109,10 +109,16 @@ RewritePlan RewritePlan::create(Instruction &I,
 
   // Keep the cheaper zero/sign representation of the demanded result bits.
   ConstantRange Bounds = Ranges.range(&I);
-  unsigned U = roundWidth(min(Demand, Bounds.getActiveBits()), W);
-  unsigned S = roundWidth(min(Demand, Bounds.getMinSignedBits()), W);
-  unsigned ResultWidth = min(U, S);
-  bool SignExtend = S < U;
+  unsigned U = roundWidth(min(Demand.getActiveBits(), Bounds.getActiveBits()),
+                          W);
+  unsigned S = roundWidth(min(Demand.getActiveBits(),
+                              Bounds.getMinSignedBits()),
+                          W);
+  // Extending a narrow result introduces a dependency on its sign bit.
+  // Only use it when demand already keeps that bit alive in the producers.
+  // Otherwise sparse high-bit demands could be rebuilt from a discarded bit.
+  bool SignExtend = S < U and Demand[S - 1];
+  unsigned ResultWidth = SignExtend ? S : U;
 
   // Extending the result back reproduces the original value when its bounds,
   // rather than only its demand, fit the result.
@@ -122,7 +128,7 @@ RewritePlan RewritePlan::create(Instruction &I,
                     ResultWidth,
                     SignExtend ? ExtensionKind::Sign : ExtensionKind::Zero,
                     ValueWidth <= ResultWidth };
-  unsigned Required = min(Demand, P.ResultWidth);
+  unsigned Required = min(Demand.getActiveBits(), P.ResultWidth);
 
   // Shift execution must retain the source bits and exceed every shift amount.
   if (I.isShift()) {

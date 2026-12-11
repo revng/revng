@@ -7,6 +7,7 @@
 #include <tuple>
 #include <variant>
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/IR/Function.h"
@@ -87,9 +88,9 @@ public:
   RewritePlan() = default;
 
 public:
-  /// Select a representation preserving the low \p Demand bits of I's result.
-  /// Return an empty plan when I's opcode is unsupported. A \p Demand of zero
-  /// still gets a plan, so that its computation is rebuilt without flags.
+  /// Select a representation preserving the \p Demand bits of I's result.
+  /// Return an empty plan when I's opcode is unsupported. An empty \p Demand
+  /// mask still gets a plan, so that its computation is rebuilt without flags.
   ///
   /// For example, with the default minimum width of 8:
   ///
@@ -141,8 +142,9 @@ public:
   ///     %2 = trunc i64 %1 to i8
   ///     %3 = zext i8 %2 to i64
   ///     ret i64 %3
-  static RewritePlan
-  create(llvm::Instruction &I, unsigned Demand, const SCCPValueRanges &Ranges);
+  static RewritePlan create(llvm::Instruction &I,
+                            const llvm::APInt &Demand,
+                            const SCCPValueRanges &Ranges);
 
 public:
   /// Whether this plan rebuilds anything.

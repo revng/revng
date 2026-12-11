@@ -53,7 +53,7 @@ TypeShrinkingAnalysisPass::run(Function &F, FunctionAnalysisManager &) {
       if (not I.getType()->isIntegerTy() or Demands.isInstructionDead(&I))
         continue;
 
-      unsigned Demand = Demands.getDemandedBits(&I).getActiveBits();
+      APInt Demand = Demands.getDemandedBits(&I);
 
       // This pass leaves dead code for DCE, but a dead instruction still
       // executes, and demand analysis attributes nothing to it. Narrowing an
@@ -69,7 +69,7 @@ TypeShrinkingAnalysisPass::run(Function &F, FunctionAnalysisManager &) {
       // available, as bounds hold for the value a dead user reads too.
       for (User *U : I.users()) {
         if (Demands.isInstructionDead(cast<Instruction>(U))) {
-          Demand = I.getType()->getIntegerBitWidth();
+          Demand.setAllBits();
           break;
         }
       }
