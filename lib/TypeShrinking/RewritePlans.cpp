@@ -136,11 +136,15 @@ RewritePlan RewritePlan::create(Instruction &I,
     } else {
       unsigned Input = Required;
       if (I.getOpcode() != Instruction::Shl) {
-        // Right shifts pull in high bits, capped by the exact input width.
+        // Right shifts pull in high bits. A narrower ashr fills from a
+        // different sign bit; only a contiguous low demand guarantees that
+        // producers preserved that bit. A sparse demand can leave it dead.
         ConstantRange InputBounds = Ranges.range(I.getOperand(0));
-        unsigned Exact = I.getOpcode() == Instruction::LShr ?
-                           InputBounds.getActiveBits() :
-                           InputBounds.getMinSignedBits();
+        unsigned Exact = W;
+        if (I.getOpcode() == Instruction::LShr)
+          Exact = InputBounds.getActiveBits();
+        else if (Demand.isMask())
+          Exact = InputBounds.getMinSignedBits();
         Input = min(Required + Maximum, Exact);
       }
       unsigned Execution = max({ P.ResultWidth, Input, Maximum + 1 });

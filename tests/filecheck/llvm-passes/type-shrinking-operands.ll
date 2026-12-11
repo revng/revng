@@ -300,3 +300,18 @@ dead:
   %unused = load i8, ptr %q
   ret i8 0
 }
+
+; A narrowed arithmetic shift would introduce a dependency on input bit 31.
+; Only bit 40 survives demand analysis, so keep the computation wide enough
+; to shift that bit directly instead of filling from the discarded bit 31.
+define i64 @sparse_ashr(i64 %x, i64 %y) {
+; RAW-LABEL: @sparse_ashr(
+; RAW: ashr i64 {{%.*}}, 30
+; RAW: ret i64
+  %a = or i64 %x, -32768
+  %b = or i64 %y, 1099511627776
+  %r = or i64 %a, %b
+  %s = ashr i64 %r, 30
+  %h = and i64 %s, 1024
+  ret i64 %h
+}
