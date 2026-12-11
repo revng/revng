@@ -2,6 +2,7 @@
 # check-conventions fails on a test carrying a RUN line that is missing here.
 canonicalize/switch-disjoint-ranges.S
 canonicalize/switch-jump-table.S
+canonicalize/switch-shared-targets.S
 clift/attributes/c-attribute-list.mlir
 clift/attributes/c-dialect.mlir
 clift/attributes/data-model.mlir

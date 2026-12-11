@@ -14,10 +14,13 @@
 // them to a more human-readable format. This enhancement is crucial for
 // improving code comprehension.
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/Triple.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/LazyValueInfo.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Module.h"
 
@@ -132,6 +135,7 @@ static bool handleSwitch(SwitchInst *Switch,
 
   // Order the cases by the value each one matches, for determinism
   std::map<ConstantInt *, BasicBlock *, ConstantIntLess> NewLabels;
+  SmallPtrSet<Constant *, 8> CoveredCases;
   for (const llvm::APInt &Value : *StartNode->OracleRange) {
     std::optional<MaterializedValue>
       OldValue = DFG.bindAndMaterialize(DFG.getEntryNode(),
@@ -157,10 +161,12 @@ static bool handleSwitch(SwitchInst *Switch,
       return false;
     }
     NewLabels[cast<ConstantInt>(ConstantForTheValue)] = BlockForValue;
+    CoveredCases.insert(ConstantForOld);
   }
 
-  // We have not found all the cases for the new switch.
-  if (Switch->getNumCases() != NewLabels.size())
+  // Multiple inputs may reach the same target, for example table[x >> 1].
+  // Require coverage of the original targets, not a one-to-one mapping.
+  if (Switch->getNumCases() != CoveredCases.size())
     return false;
 
   // Recreate the new switch.
@@ -171,6 +177,24 @@ static bool handleSwitch(SwitchInst *Switch,
 
   for (auto &NewLabel : NewLabels)
     NewSwitch->addCase(NewLabel.first, NewLabel.second);
+
+  // PHIs have one incoming entry per edge, even when several switch labels
+  // share a successor. Coverage preserves every old edge; duplicate its value
+  // for each additional input label reaching that successor.
+  SmallDenseMap<BasicBlock *, unsigned, 8> AdditionalEdges;
+  for (BasicBlock *Successor : successors(NewSwitch))
+    ++AdditionalEdges[Successor];
+  for (BasicBlock *Successor : successors(Switch)) {
+    revng_assert(AdditionalEdges[Successor] > 0);
+    --AdditionalEdges[Successor];
+  }
+  for (auto [Successor, Count] : AdditionalEdges) {
+    for (PHINode &Phi : Successor->phis()) {
+      Value *Incoming = Phi.getIncomingValueForBlock(Switch->getParent());
+      for (unsigned Index = 0; Index < Count; ++Index)
+        Phi.addIncoming(Incoming, Switch->getParent());
+    }
+  }
 
   NewSwitch->setDebugLoc(Switch->getDebugLoc());
   Switch->replaceAllUsesWith(NewSwitch);
