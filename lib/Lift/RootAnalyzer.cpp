@@ -723,7 +723,9 @@ SummaryCallsBuilder RootAnalyzer::optimize(llvm::Function *OptimizedFunction,
     // instructions and have more accurate constraints.
     FPM.addPass(EarlyCSEPass(true));
 
-    FPM.addPass(SimplifyCFGPass());
+    FPM.addPass(SimplifyCFGPass(SimplifyCFGOptions()
+                                  .reduceSwitchRange(false)
+                                  .foldRangeChecksIntoSwitches(true)));
 
     // Drop range metadata
     FPM.addPass(DropRangeMetadataPass());
