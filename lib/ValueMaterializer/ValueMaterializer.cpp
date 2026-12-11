@@ -107,11 +107,11 @@ static std::optional<ConstantRangeSet> subMaskRange(llvm::Value *V) {
   //   0b11100 (28), 0b11000 (24), 0b10100 (20), 0b10000 (16),
   //   0b01100 (12), 0b01000  (8), 0b00100  (4), 0b00000  (0)
   // i.e. the 2^3 = 8 sub-masks {0, 4, 8, 12, 16, 20, 24, 28}.
-  SmallVector<ConstantRangeSet> Sets;
+  APIntVector Values;
   uint64_t MaskValue = Mask->getZExtValue();
   uint64_t SubMask = MaskValue;
   while (true) {
-    Sets.push_back(ConstantRangeSet(ConstantRange(APInt(BitWidth, SubMask))));
+    Values.emplace_back(BitWidth, SubMask);
 
     if (SubMask == 0)
       break;
@@ -119,23 +119,7 @@ static std::optional<ConstantRangeSet> subMaskRange(llvm::Value *V) {
     SubMask = (SubMask - 1) & MaskValue;
   }
 
-  // Union all the singletons into one set with a tournament: union adjacent
-  // pairs, then pairs of those, and so on. This keeps the cost at O(n log n)
-  // (log n rounds, each unioning n elements in total), whereas folding them one
-  // by one into a single accumulator would be O(n^2), since each union scans
-  // the whole set accumulated so far.
-  while (Sets.size() > 1) {
-    SmallVector<ConstantRangeSet> Merged;
-    for (size_t I = 0; I + 1 < Sets.size(); I += 2)
-      Merged.push_back(Sets[I] | Sets[I + 1]);
-
-    if (Sets.size() % 2 == 1)
-      Merged.push_back(Sets.back());
-
-    Sets = std::move(Merged);
-  }
-
-  return Sets.front();
+  return ConstantRangeSet::fromValues(BitWidth, std::move(Values));
 }
 
 void ValueMaterializer::applyOracleResultsToDataFlowGraph() {
