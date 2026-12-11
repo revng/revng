@@ -6,6 +6,7 @@
 #include <limits>
 #include <vector>
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/DepthFirstIterator.h"
 #include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/PostOrderIterator.h"
@@ -67,8 +68,10 @@ using MixedNodeT = EdgeFilteredGraph<LTSN *, isMixedEdge<SCC>>;
 template<SCCWithBackedgeHelper SCC>
 struct StackEntry {
   LTSN *Node = nullptr;
-  const LTSN *ComponentLeader = nullptr;
   typename MixedNodeT<SCC>::ChildEdgeIteratorType NextToVisitIt;
+  // Whether everything reachable from Node visited so far is known not to be
+  // part of a loop (see ProvenAcyclic)
+  bool Acyclic = true;
 };
 
 struct EdgeInfo {
@@ -116,8 +119,11 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
   // than SCCBackedgeView edges, so we don't want to remove any of them, but we
   // need to identify such edges that create loops across multiple components,
   // and cut them.
+  //
+  // Components are only used for logging, so they're only computed when Log is
+  // enabled.
   llvm::EquivalenceClasses<const LTSN *> Components;
-  {
+  if (Log.isEnabled()) {
     revng_log(Log, "Detect components");
     for (const LTSN *N : llvm::nodes(&TS)) {
       revng_assert(N != nullptr);
@@ -159,6 +165,23 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
   T.advance("Remove Backedges");
   using MixedNodeT = MixedNodeT<SCC>;
 
+  // Nodes from which no loop is reachable, looking at MixedNodeT edges.
+  //
+  // Each root below gets its own visit. Exploring again all the nodes
+  // reachable from it, even when earlier visits have already explored them,
+  // would be quadratic on large graphs, with many roots sharing large
+  // subgraphs. Instead, a node is added here when it's popped from the visit
+  // stack, if all its children are in here too and no loop was closed while
+  // visiting it. By induction, nothing reachable from it is part of a loop,
+  // and this stays true since this function only removes edges.
+  //
+  // So a visit reaching one of these nodes can treat it as a leaf: visiting it
+  // would never close a loop, since it doesn't reach any node on the stack
+  // (that would be a loop through it), and the nodes it would mark as visited
+  // are all in here too, so they never affect the rest of the visit. Hence,
+  // the same backedges are removed.
+  llvm::DenseSet<const LTSN *> ProvenAcyclic;
+
   for (const auto &Root : llvm::nodes(&TS)) {
     revng_assert(Root != nullptr);
     // We start from SCCNodeView roots and look if we find an SCC with mixed
@@ -167,6 +190,9 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
       continue;
 
     if (not isSCCRoot<SCC>(Root))
+      continue;
+
+    if (ProvenAcyclic.contains(Root))
       continue;
 
     revng_log(Log, "# Looking for mixed loops from: " << Root->ID);
@@ -178,12 +204,27 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
     llvm::SmallVector<EdgeInfo> BackedgesOnStack;
     llvm::SmallVector<StackEntry> VisitStack;
 
+    // The leader of the component of the node of the entry at Index of the
+    // visit stack or, if that node has no component, of the entry below it,
+    // its parent in the visit. Components are only computed when Log is
+    // enabled, so this can only be used for logging.
+    auto ComponentLeaderAt = [&Components,
+                              &VisitStack](size_t Index) -> const LTSN * {
+      for (size_t Next = Index + 1; Next > 0; --Next) {
+        const LTSN *Node = VisitStack[Next - 1].Node;
+        if (Components.findValue(Node) != Components.end())
+          return Components.getLeaderValue(Node);
+      }
+      revng_abort("The root of the visit has no component");
+    };
+
     // Helper enum to describe if push succeeds and different ways to fail
     enum class TryPushStatus {
       FailedNoChildren,
       FailedCloseLoop,
       AlreadyVisited,
-      Success,
+      AlreadyProvenAcyclic,
+      Success
     };
 
     // Struct holding the success/failure status, along with the edge iterator
@@ -197,7 +238,7 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
       revng_assert(not VisitStack.empty());
       revng_assert(VisitStack.size() == InStack.size());
       StackEntry &Top = VisitStack.back();
-      const auto &[TopNode, TopComponent, _] = Top;
+      LTSN *TopNode = Top.Node;
       // Make a copy, because we have to increment the old Top.NextToVisitIt,
       // while at the same time we still want to have access to the previous one
       // in case of failure.
@@ -221,6 +262,12 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
                 "--| next children is " << NextChild->ID
                                         << " tag: " << *NextTag);
 
+      if (ProvenAcyclic.contains(NextChild)) {
+        revng_log(Log, "--| no loop reachable from there!");
+        return TryPushResult{ .Status = TryPushStatus::AlreadyProvenAcyclic,
+                              .EdgeToPush = NextEdgeToVisit };
+      }
+
       bool NewVisit = Visited.insert(NextChild).second;
       if (not NewVisit) {
         if (InStack.contains(NextChild)) {
@@ -241,13 +288,11 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
         BackedgesOnStack.push_back(std::move(NewEdge));
 
       // Add a new entry on the stack
-      revng_log(Log, "TopComponent: " << TopComponent);
+      revng_log(Log,
+                "TopComponent: " << ComponentLeaderAt(VisitStack.size() - 1));
 
       StackEntry NewEntry = {
         .Node = NextChild,
-        .ComponentLeader = Components.findValue(NextChild) != Components.end() ?
-                             *Components.findLeader(NextChild) :
-                             TopComponent,
         .NextToVisitIt = MixedNodeT::child_edge_begin(NextChild)
       };
 
@@ -272,6 +317,9 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
       revng_assert(Erased);
       VisitStack.pop_back();
 
+      if (Back.Acyclic)
+        ProvenAcyclic.insert(Back.Node);
+
       // If the stack is now empty, we're done.
       if (VisitStack.empty())
         return;
@@ -279,6 +327,7 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
       // If after popping, the stack isn't empty, we have to check if we've
       // popped a backedge, and in that case remove it from BackedgesOnStack.
       StackEntry &Parent = VisitStack.back();
+      Parent.Acyclic &= Back.Acyclic;
       auto Begin = MixedNodeT::child_edge_begin(Parent.Node);
       revng_assert(Parent.NextToVisitIt != Begin);
 
@@ -299,9 +348,7 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
 
     llvm::SmallSet<EdgeInfo, 8> ToRemove;
 
-    revng_assert(Components.findValue(Root) != Components.end());
     StackEntry Init = { .Node = Root,
-                        .ComponentLeader = Components.getLeaderValue(Root),
                         .NextToVisitIt = MixedNodeT::child_edge_begin(Root) };
     VisitStack.push_back(std::move(Init));
     InStack.insert(Root);
@@ -312,7 +359,9 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
       StackEntry &Top = VisitStack.back();
 
       revng_log(Log, "## Stack top has ID: " << Top.Node->ID);
-      revng_log(Log, "   Component ID: " << Top.ComponentLeader->ID);
+      revng_log(Log,
+                "   Component ID: "
+                  << ComponentLeaderAt(VisitStack.size() - 1)->ID);
 
       const auto &[Status, Edge] = TryPushNextChild();
       switch (Status) {
@@ -325,7 +374,16 @@ static bool removeBackedgesFromSCC(LayoutTypeSystem &TS) {
         Pop();
       } break;
 
+      case TryPushStatus::AlreadyVisited: {
+        // Already visited during this visit, and not known to be acyclic
+        VisitStack.back().Acyclic = false;
+      } break;
+
       case TryPushStatus::FailedCloseLoop: {
+        // The node on top is in a loop: so are all the nodes on the stack
+        // above the one closing the loop, and all those below it reach it.
+        // Popping propagates this down the stack.
+        VisitStack.back().Acyclic = false;
 
         // If we're closing a loop, add all the backedges involved in the loop
         // in the edges ToRemove.

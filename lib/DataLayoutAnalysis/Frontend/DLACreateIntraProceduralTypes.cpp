@@ -5,6 +5,7 @@
 #include <optional>
 #include <utility>
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -868,6 +869,10 @@ bool Builder::createIntraproceduralTypes(llvm::Module &M) {
   bool Changed = false;
   InstanceLinkAdder ILA(Model, *this);
 
+  // The first access to each pointee, to which the later ones are linked
+  llvm::DenseMap<const LayoutTypeSystemNode *, LayoutTypeSystemNode *>
+    FirstAccesses;
+
   // Own the new-pass-manager infrastructure for the whole module. A single FAM
   // serves every function here because it caches per llvm::Function; it lives
   // until this call returns, so peak memory is bounded by one module.
@@ -992,13 +997,27 @@ bool Builder::createIntraproceduralTypes(llvm::Module &M) {
           TS.addPointerLink(AccessNode, PointeeNode);
 
           // If the pointee already has nodes that point to it, their type must
-          // be the same as the type of PointerNode, so add an equality link.
+          // be the same as the type of PointerNode, so they must be equal.
+          // Linking AccessNode to all of them would be quadratic in the number
+          // of accesses to the same pointee. Since the first access is linked
+          // to all of them, later accesses are only linked to the first one.
+          LayoutTypeSystemNode *&FirstAccess = FirstAccesses[PointeeNode];
+          if (FirstAccess != nullptr) {
+            TS.addEqualityLink(FirstAccess, AccessNode);
+            continue;
+          }
+          FirstAccess = AccessNode;
+
+          // The nodes pointing to the pointee that aren't accesses are
+          // placeholders, all created before its first access: by
+          // createInterproceduralTypes, which runs before this function, and,
+          // for stack frames, by ILA, before the accesses of the function are
+          // visited. So none of them is left out.
           using PointerGraph = EdgeFilteredGraph<LayoutTypeSystemNode *,
                                                  isPointerEdge>;
           using InversePointerGraph = llvm::Inverse<PointerGraph>;
           for (LayoutTypeSystemNode *PointerToPointee :
                llvm::children<InversePointerGraph>(PointeeNode)) {
-            revng_assert(couldHoldAPointer(AccessSize, Model, DL));
             // Two values of different widths can both hold a pointer, so the
             // sizes need not match, they only both have to fit one.
             revng_assert(couldHoldAPointer(PointerToPointee->Size, Model, DL));

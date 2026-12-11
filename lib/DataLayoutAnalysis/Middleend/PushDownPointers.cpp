@@ -2,14 +2,18 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/DepthFirstIterator.h"
 #include "llvm/ADT/GraphTraits.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 #include "revng/ADT/FilteredGraphTraits.h"
 
 #include "DLAStep.h"
+#include "UnvisitedView.h"
 
 namespace dla {
 
@@ -59,6 +63,58 @@ static uint64_t getNumChildrenAtOffset0(const LayoutTypeSystemNode *Parent) {
   return getChildrenAtOffset0(Parent).size();
 }
 
+using ComponentMap = llvm::DenseMap<const LayoutTypeSystemNode *, unsigned>;
+
+/// For each node that is part of a cycle, looking at all the edges, the index
+/// of its strongly connected component, which has more than one node
+static ComponentMap getCycleComponents(LayoutTypeSystem &TS) {
+  using LTSN = LayoutTypeSystemNode;
+  ComponentMap Result;
+  unsigned NextComponent = 0;
+  auto CollectCycle =
+    [&Result, &NextComponent](const std::vector<UnvisitedViewNode> &SCC) {
+      if (SCC.size() < 2)
+        return;
+
+      for (const UnvisitedViewNode &Member : SCC)
+        Result[Member.Node] = NextComponent;
+      ++NextComponent;
+    };
+
+  llvm::DenseSet<LTSN *> Visited;
+  for (LTSN *Start : llvm::nodes(&TS))
+    if (not Visited.contains(Start))
+      forEachUnvisitedSCC<LTSN *>(Start, Visited, CollectCycle);
+
+  return Result;
+}
+
+/// The set of the nodes visited by `llvm::post_order_ext`, for a visit that
+/// stays in one component: the nodes of the other components, and those that
+/// are part of no cycle, look visited already, so they're never entered
+class ComponentVisitSet {
+private:
+  using NodeSet = llvm::SmallPtrSet<LayoutTypeSystemNode *, 8>;
+
+private:
+  const ComponentMap &Components;
+  unsigned Component = 0;
+  NodeSet Visited;
+
+public:
+  ComponentVisitSet(const ComponentMap &Components, unsigned Component) :
+    Components(Components), Component(Component) {}
+
+public:
+  std::pair<NodeSet::iterator, bool> insert(LayoutTypeSystemNode *Node) {
+    auto It = Components.find(Node);
+    if (It == Components.end() or It->second != Component)
+      return { Visited.end(), false };
+
+    return Visited.insert(Node);
+  }
+};
+
 bool PushDownPointers::runOnTypeSystem(LayoutTypeSystem &TS) {
 
   bool Changed = false;
@@ -66,9 +122,34 @@ bool PushDownPointers::runOnTypeSystem(LayoutTypeSystem &TS) {
   if (VerifyLog.isEnabled())
     revng_assert(TS.verifyDAG());
 
+  // A pointer pushed down below Parent points to a grandparent at offset 0 of
+  // Parent, other than Parent, and is reachable from Parent: it closes a cycle
+  // through Parent. So a Parent that is not part of any cycle has nothing to
+  // push down, and we can skip the visit of everything reachable from it,
+  // which on large graphs, done for every node, is quadratic.
+  //
+  // Moreover, such a pointer is in the strongly connected component of
+  // Parent, and so is every node on a path from Parent to it: the visit can
+  // stay in that component. It finds the same pointers, in the same order: a
+  // node reachable from Parent outside its component can't reach back into
+  // it, so the nodes of the component are visited in the same order with or
+  // without the others.
+  //
+  // The components are computed once, on the graph at the start: pushing down
+  // a pointer moves it to a node reachable from its former pointee through
+  // instance edges, so nothing becomes reachable that wasn't before. No new
+  // cycle appears, and the component of Parent can only shrink, which doesn't
+  // change the above: the visit may enter nodes that left the component, but
+  // they can't reach back into it either.
+  ComponentMap Components = getCycleComponents(TS);
+
   for (LayoutTypeSystemNode *Parent : llvm::nodes(&TS)) {
 
     if (isInstanceLeaf(Parent))
+      continue;
+
+    auto ComponentIt = Components.find(Parent);
+    if (ComponentIt == Components.end())
       continue;
 
     revng_assert(not isPointerNode(Parent));
@@ -77,7 +158,7 @@ bool PushDownPointers::runOnTypeSystem(LayoutTypeSystem &TS) {
     llvm::SmallVector<LayoutTypeSystemNode *, 8> PointersToGrandParents;
 
     {
-      llvm::SmallPtrSet<LayoutTypeSystemNode *, 8> Visited;
+      ComponentVisitSet Visited(Components, ComponentIt->second);
       for (LayoutTypeSystemNode *Child :
            llvm::make_first_range(Parent->Successors)) {
         for (LayoutTypeSystemNode *Pointer :

@@ -31,11 +31,14 @@ static bool isAlwaysAddress(const llvm::SCEV *S) {
   return false;
 }
 
-std::set<const llvm::SCEV *>
+llvm::SetVector<const llvm::SCEV *>
 SCEVBaseAddressExplorer::findBases(llvm::ScalarEvolution *SE,
                                    const llvm::SCEV *Root,
                                    const SCEVTypeMap &M) {
-  std::set<const llvm::SCEV *> Result;
+  // A SetVector rather than a set ordered by the addresses of the SCEVs: the
+  // caller creates the nodes of the bases in this order, and their IDs must
+  // not depend on where the SCEVs have been allocated
+  llvm::SetVector<const llvm::SCEV *> Result;
   Worklist.clear();
   Worklist.push_back(Root);
 
