@@ -19,6 +19,11 @@ static Logger &Log = ValueMaterializerLogger;
 
 const range_size_t MaxMaterializedValues = (1 << 16);
 
+static bool isSupportedIntrinsic(Intrinsic::ID ID) {
+  return ID == Intrinsic::bswap or ID == Intrinsic::fshl
+         or ID == Intrinsic::fshr;
+}
+
 template<typename Range>
 using RangeValueType = std::decay_t<decltype(*std::declval<Range>().begin())>;
 
@@ -190,10 +195,9 @@ DataFlowGraph::processValue(Value *V, Limits Limits) {
         // TODO: Preserve the epoch and address space instead of discarding
         // them here. This likely requires extending MaterializedValue.
         NewNode->Value = ConstantInt::get(V->getType(), Address.address());
-      } else if (Callee->getIntrinsicID() == Intrinsic::bswap
-                 or Callee->getIntrinsicID() == Intrinsic::fshl) {
-        auto *Operand = Call->getArgOperand(0);
-        NewNode->addSuccessor(rc_recur processValue(Operand, Limits));
+      } else if (isSupportedIntrinsic(Callee->getIntrinsicID())) {
+        for (Value *Operand : Call->args())
+          NewNode->addSuccessor(rc_recur processValue(Operand, Limits));
       }
     }
   } else if (auto *U = dyn_cast<User>(V)) {
@@ -246,8 +250,8 @@ materialize(MemoryOracle &MO,
   } else if (auto *Call = dyn_cast<CallBase>(Operation)) {
     auto *Callee = getCalledFunction(Call);
     revng_assert(Callee != nullptr);
-    revng_assert(Callee->getIntrinsicID() == Intrinsic::bswap
-                 or Callee->getIntrinsicID() == Intrinsic::fshl);
+    revng_assert(isSupportedIntrinsic(Callee->getIntrinsicID()));
+    revng_assert(Operands.size() == Call->arg_size());
   } else {
     revng_assert(UserOperation->getNumOperands() == Operands.size());
   }
@@ -279,14 +283,6 @@ materialize(MemoryOracle &MO,
 
     unsigned LoadSize = Load->getType()->getIntegerBitWidth() / 8;
     return Operands[0].load(MO, LoadSize);
-  } else if (auto *Call = dyn_cast<CallInst>(Operation)) {
-    // Handle bswap and fshl.
-    Function *Callee = getCalledFunction(Call);
-    revng_assert(Callee != nullptr
-                 and (Callee->getIntrinsicID() == Intrinsic::bswap
-                      or Callee->getIntrinsicID() == Intrinsic::fshl));
-
-    return Operands[0].byteSwap();
   } else if (auto *Instruction = dyn_cast<llvm::Instruction>(Operation)) {
     // Regular instruction, constant fold it
     return MaterializedValue::apply(Instruction, Operands);

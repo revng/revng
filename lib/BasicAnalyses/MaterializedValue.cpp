@@ -25,11 +25,13 @@ MaterializedValue::apply(llvm::Instruction *Operation,
   Result.IsValid = true;
 
   //
-  // Merge AffectedBy sets
+  // Merge memory dependencies and mutability from every operand.
   //
-  for (const MaterializedValue &Value : Operands)
+  for (const MaterializedValue &Value : Operands) {
+    Result.IsMutable |= Value.IsMutable;
     for (const MemoryRange &Range : Value.AffectedBy)
       Result.AffectedBy.push_back(Range);
+  }
 
   //
   // Detect symbol name
@@ -84,6 +86,15 @@ MaterializedValue::apply(llvm::Instruction *Operation,
     auto *OperandType = Operation->getOperand(Index)->getType();
     ConstantOperands.push_back(Operand.toConstant(OperandType));
     ++Index;
+  }
+
+  // ConstantFoldInstOperands expects the callee after the call arguments.
+  if (auto *Call = dyn_cast<CallBase>(Operation)) {
+    auto *Callee = getCalledFunction(Call);
+    if (Callee == nullptr)
+      return MaterializedValue::invalid();
+    revng_assert(Operands.size() == Call->arg_size());
+    ConstantOperands.push_back(Callee);
   }
 
   //

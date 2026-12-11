@@ -9,6 +9,7 @@ bool init_unit_test();
 #include "llvm/Analysis/Passes.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/InitializePasses.h"
@@ -174,6 +175,95 @@ static void checkAdvancedValueInfo(const char *Body, const CheckMap &Map) {
 
 static MaterializedValue aI64(uint64_t Value) {
   return MaterializedValue::fromConstant(APInt(64, Value));
+}
+
+BOOST_AUTO_TEST_CASE(TestFunnelShiftConstants) {
+  LLVMContext C;
+  auto M = loadModule(C, "ret void");
+  auto *Return = M->getFunction("main")->getEntryBlock().getTerminator();
+  IRBuilder<> Builder(Return);
+  MockupMemoryOracle MO(M->getDataLayout());
+
+  struct TestCase {
+    Intrinsic::ID ID;
+    unsigned Width;
+    uint64_t Left;
+    uint64_t Right;
+    uint64_t Shift;
+    uint64_t Expected;
+  };
+  // Distinct inputs distinguish funnel shifts from rotations and byte swaps.
+  // Shifts by zero, the width, and more than the width exercise modulo rules.
+  TestCase Cases[] = { { Intrinsic::fshl, 8, 0x12, 0xab, 3, 0x95 },
+                       { Intrinsic::fshr, 8, 0x12, 0xab, 3, 0x55 },
+                       { Intrinsic::fshl, 8, 0x12, 0xab, 0, 0x12 },
+                       { Intrinsic::fshr, 8, 0x12, 0xab, 0, 0xab },
+                       { Intrinsic::fshl, 8, 0x12, 0xab, 8, 0x12 },
+                       { Intrinsic::fshr, 8, 0x12, 0xab, 8, 0xab },
+                       { Intrinsic::fshl, 8, 0x12, 0xab, 11, 0x95 },
+                       { Intrinsic::fshr, 8, 0x12, 0xab, 11, 0x55 },
+                       { Intrinsic::fshl, 8, 0x81, 0x81, 1, 0x03 },
+                       { Intrinsic::fshr, 8, 0x81, 0x81, 1, 0xc0 },
+                       { Intrinsic::fshl, 64, 0x401000, 112, 61, 14 } };
+  for (const auto &Test : Cases) {
+    auto *Type = Builder.getIntNTy(Test.Width);
+    auto *Callee = Intrinsic::getDeclaration(M.get(), Test.ID, { Type });
+    auto *Call = Builder.CreateCall(Callee,
+                                    { ConstantInt::get(Type, Test.Left),
+                                      ConstantInt::get(Type, Test.Right),
+                                      ConstantInt::get(Type, Test.Shift) });
+    auto DFG = DataFlowGraph::fromValue(Call, {});
+    auto Values = DFG.materialize(DFG.getEntryNode(), MO);
+    revng_check(Values and Values->size() == 1);
+    revng_check((*Values)[0].value() == APInt(Test.Width, Test.Expected));
+  }
+}
+
+BOOST_AUTO_TEST_CASE(TestFunnelShiftBinding) {
+  LLVMContext C;
+  auto M = loadModule(C, "ret void");
+  auto *Return = M->getFunction("main")->getEntryBlock().getTerminator();
+  IRBuilder<> Builder(Return);
+  Value *Input = Builder.CreateLoad(Builder.getInt64Ty(),
+                                    M->getGlobalVariable("rdi", true));
+  auto *Callee = Intrinsic::getDeclaration(M.get(),
+                                           Intrinsic::fshl,
+                                           { Builder.getInt64Ty() });
+  auto *Call = Builder.CreateCall(Callee,
+                                  { Builder.getInt64(0x401000),
+                                    Input,
+                                    Builder.getInt64(61) });
+  auto DFG = DataFlowGraph::fromValue(Call, {});
+  const DataFlowGraph::Node *InputNode = nullptr;
+  for (const auto *Node : DFG.nodes())
+    if (Node->Value == Input)
+      InputNode = Node;
+  revng_check(InputNode != nullptr);
+  MockupMemoryOracle MO(M->getDataLayout());
+  // LLVM rescales address-based switches with a rotate. The varying input
+  // can be the second argument after simplifying the shifted-off low bits.
+  for (uint64_t Index : { 0, 1, 4, 10, 14 }) {
+    auto Result = DFG.bindAndMaterialize(DFG.getEntryNode(),
+                                         InputNode,
+                                         MO,
+                                         APInt(64, Index * 8));
+    revng_check(Result and *Result == aI64(Index));
+  }
+
+  SmallVector<MaterializedValue> Operands{ aI64(0x401000),
+                                           aI64(112),
+                                           aI64(61) };
+  for (unsigned Index = 0; Index < Operands.size(); ++Index) {
+    auto Original = Operands[Index];
+    Operands[Index] = MaterializedValue::fromMutable(Original.value());
+    auto Result = MaterializedValue::apply(Call, Operands);
+    revng_check(Result.isValid() and Result.isMutable());
+    revng_check(Result.value() == APInt(64, 14));
+    Operands[Index] = MaterializedValue::fromSymbol("unknown",
+                                                    Original.value());
+    revng_check(not MaterializedValue::apply(Call, Operands).isValid());
+    Operands[Index] = Original;
+  }
 }
 
 BOOST_AUTO_TEST_CASE(TestBindAndMaterialize) {
