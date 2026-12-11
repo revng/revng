@@ -10,6 +10,7 @@
 #include "llvm/Analysis/DemandedBits.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/Transforms/Utils/Local.h"
 
 #include "revng/TypeShrinking/TypeShrinkingAnalysis.h"
 
@@ -45,34 +46,30 @@ TypeShrinkingAnalysisPass::run(Function &F, FunctionAnalysisManager &) {
     return Ranges.range(U.get());
   });
 
-  // Retain a low-bit prefix covering LLVM's demanded mask. Range queries
-  // finish before rebuilding invalidates either analysis.
+  // Retain a low-bit prefix covering LLVM's demanded mask. Schedule cleanup
+  // in the same traversal; range queries finish before rebuilding starts.
   ReversePostOrderTraversal<Function *> Blocks(&F);
   for (BasicBlock *Block : Blocks) {
     for (Instruction &I : *Block) {
-      if (not I.getType()->isIntegerTy() or Demands.isInstructionDead(&I))
+      bool Integer = I.getType()->isIntOrIntVectorTy();
+      // Use BDCE's removability test with our SCCP-refined demands. Even a
+      // dead division executes: remove it before narrowing its divisor.
+      if (Demands.isInstructionDead(&I)
+          or (Integer and Demands.getDemandedBits(&I).isZero()
+              and wouldInstructionBeTriviallyDead(&I))) {
+        Result.discard(I);
+        continue;
+      }
+      if (Integer and I.hasPoisonGeneratingFlags()
+          and not Demands.getDemandedBits(&I).isAllOnes()) {
+        // Changed undemanded bits can invalidate flags through several users,
+        // including vector instructions that the scalar rebuilder leaves alone.
+        Result.dropFlags(I);
+      }
+      if (not I.getType()->isIntegerTy())
         continue;
 
       APInt Demand = Demands.getDemandedBits(&I);
-
-      // This pass leaves dead code for DCE, but a dead instruction still
-      // executes, and demand analysis attributes nothing to it. Narrowing an
-      // operand it reads could therefore change what it computes:
-      //
-      //     %d = or i64 %x, 256       ; never zero, bit 8 is always set
-      //     %unused = udiv i64 42, %d ; dead, but defined for every %x
-      //     %r = trunc i64 %d to i8   ; the only live use wants 8 bits
-      //
-      // Narrowing %d to the 8 demanded bits drops bit 8 and leaves %unused
-      // dividing by zero. Count a dead user as reading every bit, which keeps
-      // such an operand wide. Narrowing driven by \ref SCCPValueRanges stays
-      // available, as bounds hold for the value a dead user reads too.
-      for (User *U : I.users()) {
-        if (Demands.isInstructionDead(cast<Instruction>(U))) {
-          Demand.setAllBits();
-          break;
-        }
-      }
 
       if (auto Plan = RewritePlan::create(I, Demand, Ranges))
         Result.insert(I, Plan);

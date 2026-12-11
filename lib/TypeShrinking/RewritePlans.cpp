@@ -13,6 +13,7 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FormattedStream.h"
+#include "llvm/Transforms/Utils/Local.h"
 
 #include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
@@ -120,14 +121,9 @@ RewritePlan RewritePlan::create(Instruction &I,
   bool SignExtend = S < U and Demand[S - 1];
   unsigned ResultWidth = SignExtend ? S : U;
 
-  // Extending the result back reproduces the original value when its bounds,
-  // rather than only its demand, fit the result.
-  unsigned ValueWidth = SignExtend ? Bounds.getMinSignedBits() :
-                                     Bounds.getActiveBits();
   IntegerRewrite P{ ResultWidth,
                     ResultWidth,
-                    SignExtend ? ExtensionKind::Sign : ExtensionKind::Zero,
-                    ValueWidth <= ResultWidth };
+                    SignExtend ? ExtensionKind::Sign : ExtensionKind::Zero };
   unsigned Required = min(Demand.getActiveBits(), P.ResultWidth);
 
   // Shift execution must retain the source bits and exceed every shift amount.
@@ -150,6 +146,7 @@ RewritePlan RewritePlan::create(Instruction &I,
       unsigned Execution = max({ P.ResultWidth, Input, Maximum + 1 });
       P.ComputationWidth = roundWidth(Execution, W);
     }
+
   } else if (isDivision(I.getOpcode())) {
     // Division and remainder need exact operands even for a partial result.
     bool Signed = I.getOpcode() == Instruction::SDiv
@@ -188,8 +185,14 @@ void RewritePlans::insert(Instruction &I, const RewritePlan &Plan) {
 }
 
 bool RewritePlans::apply() {
-  if (not NarrowsAnything)
+  if (not NarrowsAnything and Discarded.empty())
     return false;
+
+  for (Instruction *I : FlagsToDrop)
+    I->dropPoisonGeneratingFlags();
+  eraseDiscarded();
+  if (not NarrowsAnything)
+    return true;
 
   // First, build a replacement for each planned instruction, right before it:
   // the same operation, performed at the widths its plan selects, on operands
@@ -215,6 +218,24 @@ bool RewritePlans::apply() {
   eraseOriginals();
 
   return true;
+}
+
+void RewritePlans::eraseDiscarded() {
+  // Salvage users before replacing their operands, as BDCE does. Non-integer
+  // dead values have only dead users, possibly in unreachable blocks; replace
+  // those uses with poison so cleanup need not visit the unreachable blocks.
+  // Replacing uses also breaks cycles before each instruction is erased.
+  for (Instruction *I : reverse(Discarded)) {
+    salvageDebugInfo(*I);
+    Type *T = I->getType();
+    if (not I->use_empty()) {
+      Constant *Replacement = T->isIntOrIntVectorTy() ?
+                                Constant::getNullValue(T) :
+                                PoisonValue::get(T);
+      I->replaceAllUsesWith(Replacement);
+    }
+    I->eraseFromParent();
+  }
 }
 
 Value *RewritePlans::rebuild(Instruction &I, const RewritePlan &Plan) {
@@ -287,12 +308,6 @@ void RewritePlans::replaceUses() {
         revng::IRBuilder Builder(User, Location);
         Operand.set(adapt(Builder, Original, Width));
       }
-
-      // Demand analysis ignores flags, make sure we don't have them, unless
-      // the replacement reproduces the whole original value.
-      bool IsInteger = User->getType()->isIntegerTy();
-      bool HasFlags = IsInteger and User->hasPoisonGeneratingFlags();
-      revng_assert(Plan.isLossless() or not HasFlags);
     }
   }
 }
