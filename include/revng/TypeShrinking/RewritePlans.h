@@ -29,7 +29,7 @@ enum class ExtensionKind {
 };
 
 /// How to compute and represent an integer result.
-/// Applying { 8, 16, ExtensionKind::Sign } to %r:
+/// Applying { 8, 16, ExtensionKind::Sign, 0 } to %r:
 ///
 /// before:
 ///
@@ -50,6 +50,11 @@ struct IntegerRewrite {
   unsigned ResultWidth = 0;
   unsigned ComputationWidth = 0;
   ExtensionKind ResultExtension = ExtensionKind::Zero;
+
+  /// Low-bit prefix retained from a left shift's input, then zero-extended
+  /// to ComputationWidth. Other operations leave this zero.
+  /// `(x << 3) & 0x7fffffff8` needs 35 result bits but only 32 bits of x.
+  unsigned ShiftInputWidth = 0;
 };
 
 /// How to compare narrowed operands; the result is always i1.
@@ -188,7 +193,7 @@ private:
   /// Partial-demand users may receive different undemanded operand bits.
   llvm::SmallVector<llvm::Instruction *, 16> FlagsToDrop;
 
-  /// Whether some plan narrows a result, or the operands of a comparison.
+  /// Whether some plan narrows a result, an input, or a comparison.
   bool NarrowsAnything = false;
 
   /// The narrow value built for each planned instruction.

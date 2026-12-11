@@ -146,7 +146,12 @@ RewritePlan RewritePlan::create(Instruction &I,
       unsigned Execution = max({ P.ResultWidth, Input, Maximum + 1 });
       P.ComputationWidth = roundWidth(Execution, W);
     }
-
+    if (I.getOpcode() == Instruction::Shl) {
+      // Preserve the entire required low-bit prefix, not just LLVM's sparse
+      // demanded mask. A minimum shift of K makes its low K bits zero.
+      unsigned Minimum = Amounts.getUnsignedMin().getLimitedValue(Required);
+      P.ShiftInputWidth = roundWidth(Required - Minimum, P.ComputationWidth);
+    }
   } else if (isDivision(I.getOpcode())) {
     // Division and remainder need exact operands even for a partial result.
     bool Signed = I.getOpcode() == Instruction::SDiv
@@ -180,6 +185,10 @@ void RewritePlans::insert(Instruction &I, const RewritePlan &Plan) {
   revng_assert(Inserted);
 
   NarrowsAnything |= Plan.getResultWidth() < width(&I);
+  if (I.getOpcode() == Instruction::Shl) {
+    const auto &Integer = *Plan.getIntegerRewrite();
+    NarrowsAnything |= Integer.ShiftInputWidth < Integer.ComputationWidth;
+  }
   if (auto *Compare = Plan.getComparisonRewrite())
     NarrowsAnything |= Compare->OperandWidth < width(I.getOperand(0));
 }
@@ -261,8 +270,24 @@ Value *RewritePlans::rebuild(Instruction &I, const RewritePlan &Plan) {
     Value *Operand = adapt(Builder, Cast->getOperand(0), Width);
     Result = Builder.CreateIntCast(Operand, ResultType, isa<SExtInst>(Cast));
   } else {
-    unsigned Width = Plan.getIntegerRewrite()->ComputationWidth;
-    Value *LHS = adapt(Builder, I.getOperand(0), Width);
+    const auto &Integer = *Plan.getIntegerRewrite();
+    unsigned Width = Integer.ComputationWidth;
+    Value *Input = I.getOperand(0);
+    unsigned InputWidth = width(Input);
+    if (auto *InputInstruction = dyn_cast<Instruction>(Input))
+      if (const RewritePlan *InputPlan = find(InputInstruction))
+        InputWidth = InputPlan->getResultWidth();
+
+    Value *LHS = nullptr;
+    if (I.getOpcode() == Instruction::Shl
+        and InputWidth > Integer.ShiftInputWidth) {
+      LHS = adapt(Builder, Input, Integer.ShiftInputWidth);
+      LHS = Builder.CreateZExt(LHS, Builder.getIntNTy(Width));
+    } else {
+      // Already narrow inputs can extend directly, without an intermediate
+      // extension to ShiftInputWidth (which would obscure their type).
+      LHS = adapt(Builder, Input, Width);
+    }
     Value *RHS = adapt(Builder, I.getOperand(1), Width);
     // Fresh operations do not inherit nowrap/exact flags, which narrowing
     // can invalidate even when the original operation had those flags.
@@ -376,6 +401,8 @@ public:
       Stream << "  ; Result width: " << Integer->ResultWidth << "\n";
       Stream << "  ; Computation width: " << Integer->ComputationWidth << "\n";
       Stream << "  ; Result extension: " << Extension << "\n";
+      if (I->getOpcode() == Instruction::Shl)
+        Stream << "  ; Shift input width: " << Integer->ShiftInputWidth << "\n";
     } else {
       const auto &Compare = *Plan->getComparisonRewrite();
       Stream << "  ; Operand width: " << Compare.OperandWidth << "\n";

@@ -2,7 +2,121 @@
 ; This file is distributed under the MIT License. See LICENSE.md for details.
 ;
 
+; RUN: %root/bin/revng opt -S -type-shrinking -early-cse -verify %s | FileCheck %s
 ; RUN: %root/bin/revng opt -S -type-shrinking -verify %s | FileCheck %s --check-prefix=RAW
+
+; The 35-bit offset cannot fit in i32, but its input can. Sharing the trunc
+; with the guard lets range analysis bound the offset without bounding x.
+define i64 @masked_index(i64 %x) {
+; CHECK-LABEL: @masked_index(
+; CHECK: [[LOW:%.*]] = trunc i64 %x to i32
+; CHECK: switch i32 [[LOW]], label %default
+entry:
+  %low = trunc i64 %x to i32
+  switch i32 %low, label %default [
+    i32 10, label %dispatch
+    i32 20, label %dispatch
+  ]
+dispatch:
+; CHECK: dispatch:
+; CHECK-NEXT: [[WIDE:%.*]] = zext i32 [[LOW]] to i64
+; CHECK-NEXT: [[SHIFT:%.*]] = shl i64 [[WIDE]], 3
+; CHECK-NEXT: {{%.*}} = and i64 [[SHIFT]], u0x7fffffff8
+  %shifted = shl i64 %x, 3
+  %offset = and i64 %shifted, 34359738360
+  ret i64 %offset
+default:
+  ret i64 -1
+}
+
+; Per-use narrowing leaves other uses of the same input fully wide.
+define i64 @other_wide_use(i64 %x, ptr %out) {
+; CHECK-LABEL: @other_wide_use(
+; CHECK: store i64 %x, ptr %out
+; CHECK: [[LOW:%.*]] = trunc i64 %x to i32
+; CHECK-NEXT: [[WIDE:%.*]] = zext i32 [[LOW]] to i64
+; CHECK-NEXT: shl i64 [[WIDE]], 3
+  store i64 %x, ptr %out
+  %shifted = shl i64 %x, 3
+  %offset = and i64 %shifted, 34359738360
+  ret i64 %offset
+}
+
+; Range-driven variable shifts use the same operand planning mechanism.
+define i64 @variable_shift(i64 %x, i64 %amount) {
+; CHECK-LABEL: @variable_shift(
+; CHECK: [[LOW:%.*]] = trunc i64 %x to i32
+; CHECK-NEXT: [[WIDE:%.*]] = zext i32 [[LOW]] to i64
+; CHECK: shl i64 [[WIDE]],
+  %low = and i64 %amount, 7
+  %shift = add i64 %low, 8
+  %shifted = shl i64 %x, %shift
+  %offset = and i64 %shifted, 1099511627775
+  ret i64 %offset
+}
+
+; A narrow comparison does not justify discarding the high bits of an
+; unmasked index. In particular, 0x10000000a must not become 10.
+define i64 @unmasked_index(i64 %x) {
+; CHECK-LABEL: @unmasked_index(
+; CHECK: dispatch:
+; CHECK-NEXT: %shifted = shl i64 %x, 3
+  %low = trunc i64 %x to i32
+  switch i32 %low, label %default [
+    i32 10, label %dispatch
+    i32 20, label %dispatch
+  ]
+dispatch:
+  %shifted = shl i64 %x, 3
+  ret i64 %shifted
+default:
+  ret i64 -1
+}
+
+; Remove a dead division before narrowing its divisor.
+define i64 @dead_division(i64 %x) {
+; CHECK-LABEL: @dead_division(
+; CHECK: trunc i64 %x to i32
+; RAW-LABEL: @dead_division(
+; RAW: trunc i64 %x to i32
+; RAW-NOT: udiv
+; RAW: ret i64
+  %divisor = shl i64 %x, 8
+  %unused = udiv i64 42, %divisor
+  %offset = and i64 %divisor, 1099511627520
+  ret i64 %offset
+}
+
+; Demanded bits can ignore flags. Rebuilding must not retain nsw when
+; clearing high input bits would make a previously negative value positive.
+define i32 @flagged_add(i64 %x) {
+; CHECK-LABEL: @flagged_add(
+; CHECK-NOT: nsw
+; CHECK: ret i32
+  %sum = add nsw i64 %x, 1
+  %low = trunc i64 %sum to i32
+  ret i32 %low
+}
+
+; Narrowing an input is useful even when no instruction result gets narrower.
+define i64 @full_width_result(i64 %x) {
+; CHECK-LABEL: @full_width_result(
+; CHECK: [[LOW:%.*]] = trunc i64 %x to i32
+; CHECK-NEXT: [[WIDE:%.*]] = zext i32 [[LOW]] to i64
+; CHECK-NEXT: shl i64 [[WIDE]], 32
+  %r = shl i64 %x, 32
+  ret i64 %r
+}
+
+; No assumption that the computation itself fits in a machine word.
+define i128 @wide_integer(i128 %x) {
+; CHECK-LABEL: @wide_integer(
+; CHECK: [[LOW:%.*]] = trunc i128 %x to i64
+; CHECK-NEXT: [[WIDE:%.*]] = zext i64 [[LOW]] to i128
+; CHECK-NEXT: shl i128 [[WIDE]], 64
+  %r = shl i128 %x, 64
+  ret i128 %r
+}
 
 ; A division with zero-demand uses is removable too.
 define i64 @zero_demand_div(i64 %x) {
@@ -19,6 +133,25 @@ define i64 @zero_demand_div_computed(i64 %x) {
   %d = or i64 %x, 256
   %q = udiv i64 42, %d
   %r = and i64 %q, 0
+  ret i64 %r
+}
+
+; A narrow producer extends directly to the shift's computation width.
+define i64 @already_narrow_unsigned(i8 %x) {
+; RAW-LABEL: @already_narrow_unsigned(
+; RAW-NEXT: [[WIDE:%.*]] = zext i8 %x to i64
+; RAW-NEXT: {{%.*}} = shl i64 [[WIDE]], 32
+  %a = zext i8 %x to i64
+  %r = shl i64 %a, 32
+  ret i64 %r
+}
+
+define i64 @already_narrow_signed(i8 %x) {
+; RAW-LABEL: @already_narrow_signed(
+; RAW-NEXT: [[WIDE:%.*]] = sext i8 %x to i64
+; RAW-NEXT: {{%.*}} = shl i64 [[WIDE]], 32
+  %a = sext i8 %x to i64
+  %r = shl i64 %a, 32
   ret i64 %r
 }
 
@@ -51,6 +184,17 @@ define i64 @sparse_sign_demand_without_store(i64 %x, i64 %y) {
   %r = or i64 %a, %b
   %h = and i64 %r, 1099511627776
   ret i64 %h
+}
+
+; Rebuilding drops flags, so input narrowing is available for flagged shifts.
+define i64 @flagged_shift(i64 %x) {
+; RAW-LABEL: @flagged_shift(
+; RAW: [[LOW:%.*]] = trunc i64 %x to i32
+; RAW-NEXT: [[WIDE:%.*]] = zext i32 [[LOW]] to i64
+; RAW-NEXT: {{%.*}} = shl i64 [[WIDE]], 3
+  %r = shl nuw nsw i64 %x, 3
+  %offset = and i64 %r, 34359738360
+  ret i64 %offset
 }
 
 ; A one-hop guard on %e misses %d, whose only user is live. With x=1,
