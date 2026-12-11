@@ -43,6 +43,25 @@ static Logger AVILogger("avi");
 
 inline RunningStatistics AVICFEGSizeStatitistics("avi-cfeg-size");
 
+/// Values of the selector that reach Destination. Unlike LVI's single
+/// ConstantRange, retain holes between cases sharing a successor.
+static ConstantRangeSet switchEdgeRange(const SwitchInst &Switch,
+                                        const BasicBlock *Destination) {
+  bool IsDefault = Switch.getDefaultDest() == Destination;
+  APIntVector Values;
+  for (auto Case : Switch.cases()) {
+    bool Matches = Case.getCaseSuccessor() == Destination;
+    // The default edge excludes only cases going elsewhere. Explicit cases
+    // sharing its successor must remain included.
+    if (Matches != IsDefault)
+      Values.push_back(Case.getCaseValue()->getValue());
+  }
+
+  unsigned Width = Switch.getCondition()->getType()->getIntegerBitWidth();
+  auto Cases = ConstantRangeSet::fromValues(Width, std::move(Values));
+  return IsDefault ? ~Cases : Cases;
+}
+
 AdvancedValueInfoMFI::LatticeElement
 AdvancedValueInfoMFI::combineValues(const LatticeElement &LHS,
                                     const LatticeElement &RHS) const {
@@ -114,6 +133,14 @@ AdvancedValueInfoMFI::applyTransferFunction(Label L,
       // TODO: extend DataFlowRangeAnalysis so we no longer need to rely on
       //       LVI too.
       Range = LVI.getConstantRangeOnEdge(V, L->Source, L->Destination, Context);
+
+      // LVI already handles switch edges, but its single ConstantRange loses
+      // holes between case groups. Refine it here; moving this precision into
+      // LVI would require a disjoint-range representation and query interface.
+      if (auto *Switch = dyn_cast<SwitchInst>(L->Source->getTerminator())) {
+        if (Switch->getCondition() == V)
+          Range = Range & switchEdgeRange(*Switch, L->Destination);
+      }
 
       auto *Branch = dyn_cast<BranchInst>(L->Source->getTerminator());
       if (Branch != nullptr and Branch->isConditional()) {

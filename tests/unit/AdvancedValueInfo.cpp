@@ -475,6 +475,94 @@ end:
                                aI64(5) } } });
 }
 
+BOOST_AUTO_TEST_CASE(TestSwitchRanges) {
+  // Shared case destinations must not turn [10, 15) U [20, 25) into
+  // [10, 25). The checked truncation still does not constrain the wide input.
+  checkAdvancedValueInfo(R"LLVM(
+  %wide = load i64, ptr @rdi
+  %low = trunc i64 %wide to i32
+  switch i32 %low, label %end [
+    i32 24, label %dispatch
+    i32 10, label %dispatch
+    i32 11, label %dispatch
+    i32 12, label %dispatch
+    i32 13, label %dispatch
+    i32 14, label %dispatch
+    i32 20, label %dispatch
+    i32 21, label %dispatch
+    i32 22, label %dispatch
+    i32 23, label %dispatch
+  ]
+dispatch:
+  %extended = zext i32 %low to i64
+  store i64 %wide, ptr @pc
+  store i64 %extended, ptr @pc
+  br label %end
+end:
+  ret void
+)LLVM",
+                         { { "extended",
+                             { aI64(10),
+                               aI64(11),
+                               aI64(12),
+                               aI64(13),
+                               aI64(14),
+                               aI64(20),
+                               aI64(21),
+                               aI64(22),
+                               aI64(23),
+                               aI64(24) } } });
+
+  // Default and an explicit case share a successor. Only cases going to
+  // another successor are excluded; include the unsigned maximum as well.
+  checkAdvancedValueInfo(R"LLVM(
+  %wide = load i64, ptr @rdi
+  %low = trunc i64 %wide to i4
+  switch i4 %low, label %dispatch [
+    i4 1, label %dispatch
+    i4 2, label %end
+    i4 4, label %end
+    i4 14, label %end
+  ]
+dispatch:
+  %extended = zext i4 %low to i64
+  store i64 %extended, ptr @pc
+  br label %end
+end:
+  ret void
+)LLVM",
+                         { { "extended",
+                             { aI64(0),
+                               aI64(1),
+                               aI64(3),
+                               aI64(5),
+                               aI64(6),
+                               aI64(7),
+                               aI64(8),
+                               aI64(9),
+                               aI64(10),
+                               aI64(11),
+                               aI64(12),
+                               aI64(13),
+                               aI64(15) } } });
+
+  // Every edge has the same destination: the switch adds no constraint.
+  checkAdvancedValueInfo(R"LLVM(
+  %wide = load i64, ptr @rdi
+  %low = trunc i64 %wide to i2
+  switch i2 %low, label %dispatch [
+    i2 0, label %dispatch
+    i2 3, label %dispatch
+  ]
+dispatch:
+  %extended = zext i2 %low to i64
+  store i64 %extended, ptr @pc
+  ret void
+)LLVM",
+                         { { "extended",
+                             { aI64(0), aI64(1), aI64(2), aI64(3) } } });
+}
+
 BOOST_AUTO_TEST_CASE(TestPhi) {
   checkAdvancedValueInfo(R"LLVM(
   br label %start
