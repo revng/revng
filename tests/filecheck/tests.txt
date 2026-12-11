@@ -1,5 +1,6 @@
 # One lit test per line, relative to this directory. Read by CMakeLists.txt;
 # check-conventions fails on a test carrying a RUN line that is missing here.
+canonicalize/switch-disjoint-ranges.S
 canonicalize/switch-jump-table.S
 clift/attributes/c-attribute-list.mlir
 clift/attributes/c-dialect.mlir
