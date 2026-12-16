@@ -358,7 +358,7 @@ def init(
             if binary is not None:
                 model_raw = yaml.safe_dump(generate_model_with_binaries([binary])).encode()
                 model = model_type.deserialize(model_raw)[0]
-                storage_provider.set_model(model, set(), [])
+                storage_provider.set_model(model, [], [])
 
                 file_entry = FileStorageEntry(binary.name, path=binary.resolve())
                 storage_provider.put_files_in_storage([file_entry])

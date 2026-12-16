@@ -16,7 +16,8 @@ import yaml
 
 from revng.pypeline.analysis import Analysis
 from revng.pypeline.container import Configuration, Container
-from revng.pypeline.model import Model, ModelDiff, ModelPath, ModelPathSet, ReadOnlyModel
+from revng.pypeline.model import Dependencies, Model, ModelDiff, ModelPath, ModelPathSet
+from revng.pypeline.model import ReadOnlyModel
 from revng.pypeline.object import Kind, ObjectID, ObjectSet
 from revng.pypeline.storage.file_provider import FileProvider
 from revng.pypeline.task.pipe import Pipe, PipeCustomInvalidation, PipeDependencies
@@ -302,6 +303,10 @@ class DictModel(Model):
                 diff.add(key)
         return DictModelDiff(diff)
 
+    @staticmethod
+    def paths_to_dependencies(paths: Iterable[ModelPath]) -> Dependencies:
+        return [(path.encode(), 1) for path in paths]
+
     def clone(self) -> DictModel:
         result = DictModel()
         result._data = dict(self._data)  # pylint: disable=protected-access
@@ -542,7 +547,7 @@ class GeneratorPipe(Pipe):
         for objects in outgoing:
             for obj in objects:
                 container.add_object(obj)
-                dependencies.append((obj, "/one"))
+                dependencies.extend((obj, read) for read in model.paths_to_dependencies(["/one"]))
         return PipeDependencies([dependencies])
 
 

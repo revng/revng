@@ -208,14 +208,6 @@ struct TrackingImpl {
   static void visitImpl(const T &LHS) {}
 };
 
-template<typename M>
-ReadFields Tracking::collect(const M &LHS) {
-  ReadFields Info;
-  collect(LHS, Info);
-  Info.deduplicate();
-  return Info;
-}
-
 template<TrackedTupleTree M, TrackingCollector Collector>
 void Tracking::collect(const M &LHS, Collector &Info) {
   stop(LHS);

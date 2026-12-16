@@ -531,28 +531,30 @@ class Pipeline:
                     f"because analysis {analysis_name} is not available"
                 )
 
-        for analysis_name in analysis_list.analyses:
-            pypeline_logger.debug_log(f"Running analysis {analysis_name}")
-            analysis = self.analyses[analysis_name]
-            # Build the requests for the analysis
-            requests = Requests()
-            for container_decl in analysis.bindings:
-                requests[container_decl] = model.all_objects(container_decl.container_type.kind)
+        # Perform the storage cleanups once, after all the analyses have run
+        with storage_provider.hold_cleanups():
+            for analysis_name in analysis_list.analyses:
+                pypeline_logger.debug_log(f"Running analysis {analysis_name}")
+                analysis = self.analyses[analysis_name]
+                # Build the requests for the analysis
+                requests = Requests()
+                for container_decl in analysis.bindings:
+                    requests[container_decl] = model.all_objects(container_decl.container_type.kind)
 
-            new_model, invalidated = self.run_analysis(
-                model=model,
-                analysis_name=analysis_name,
-                requests=requests,
-                configuration=configuration,
-                storage_provider=storage_provider,
-                runner_context=runner_context,
-            )
-            for location, objects in invalidated.items():
-                if location in total_invalidated:
-                    total_invalidated[location] = total_invalidated[location] | objects
-                else:
-                    total_invalidated[location] = objects
-            model = ReadOnlyModel(new_model)
+                new_model, invalidated = self.run_analysis(
+                    model=model,
+                    analysis_name=analysis_name,
+                    requests=requests,
+                    configuration=configuration,
+                    storage_provider=storage_provider,
+                    runner_context=runner_context,
+                )
+                for location, objects in invalidated.items():
+                    if location in total_invalidated:
+                        total_invalidated[location] = total_invalidated[location] | objects
+                    else:
+                        total_invalidated[location] = objects
+                model = ReadOnlyModel(new_model)
 
         return new_model, total_invalidated
 
@@ -656,7 +658,7 @@ class Pipeline:
             configuration, storage_provider, diff
         )
         return storage_provider.set_model(
-            new_model, diff.paths(), custom_invalidated_objects, model_bytes
+            new_model, diff.changed_model_objects(), custom_invalidated_objects, model_bytes
         )
 
     def _compute_custom_invalidation(

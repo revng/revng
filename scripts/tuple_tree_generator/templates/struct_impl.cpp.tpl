@@ -225,9 +225,6 @@ bool TupleTree</*= base_namespace =*/::/*= root_type =*/>::verifyReferences(bool
 /**- if emit_tracking **/
 
 template
-ReadFields revng::Tracking::collect(const /*= base_namespace =*/::/*= struct.name =*/ &LHS);
-
-template
 void revng::Tracking::clearAndResume(const /*= base_namespace =*/::/*= struct.name =*/ &LHS);
 
 template

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import enum
 from abc import ABC, abstractmethod
+from dataclasses import replace
 from typing import Generator, cast
 
 from revng.pypeline.container import ConfigurationId, ContainerDeclaration, ContainerSet
@@ -193,7 +194,7 @@ class PipeScheduledTask(ScheduledTask):
                     f"{index_deps}"
                 )
             dependencies.extend(
-                (self.node.bindings[index].name, obj, path) for obj, path in index_deps
+                (self.node.bindings[index].name, obj, dependency) for obj, dependency in index_deps
             )
 
         # Check if the pipe output
@@ -244,7 +245,20 @@ class SavepointScheduledTask(ScheduledTask):
             ), "Pipe scheduled task did not save its computed dependencies"
 
             if not pipe_task.computed_dependencies.empty():
-                pipes_dependencies.append(pipe_task.computed_dependencies)
+                # Due to the fact that pipes can branch into multiple
+                # savepoints, storing the range of the pipe is undesirable
+                # because it would cause, in a fork, for the dependencies of the
+                # pipe to be removed when they're still needed for another
+                # savepoint.
+                # To band-aid this instead the savepoint range is stored, which
+                # duplicates the dependency rows for each pipe that forks but
+                # avoids dependencies disappearing.
+                pipes_dependencies.append(
+                    replace(
+                        pipe_task.computed_dependencies,
+                        savepoints_range=self.node.savepoint_range,
+                    )
+                )
 
             pipe_task.computed_dependencies = DependenciesPlaceholder.PROCESSED
 

@@ -10,6 +10,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
+#include "revng/Model/Dependencies.h"
 #include "revng/PipeboxCommon/ObjectID.h"
 
 namespace revng::pypeline {
@@ -77,7 +78,7 @@ public:
 /// Type used to return the dependencies of objects produced by a pipe
 /// The first index maps to the i-th container of the pipe
 using ObjectDependencies = std::vector<
-  std::vector<std::pair<ObjectID, ModelPath>>>;
+  std::vector<std::pair<ObjectID, revng::ModelObjectDependency>>>;
 
 /// Type used to return advanced invalidation data from a pipe run. Will be fed
 /// back to the pipe's `invalidate` function to determine if there are

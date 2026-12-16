@@ -14,7 +14,7 @@ from typing import AsyncGenerator, Iterable, Mapping
 
 from revng.pypeline import __version__ as version
 from revng.pypeline.container import ContainerID
-from revng.pypeline.model import Model, ModelPathSet
+from revng.pypeline.model import Dependencies, Model
 from revng.pypeline.object import ObjectID
 from revng.pypeline.pipeline import Pipeline
 from revng.pypeline.task.pipe import PipeCustomInvalidation
@@ -81,7 +81,7 @@ class InMemoryStorageProvider(StorageProvider):
         check_kind_structure()
         self.model: Model = get_singleton(Model)()  # type: ignore[type-abstract]
         self.storage: dict[ContainerLocation, dict[ObjectID, bytes]] = {}
-        self.dependencies: dict[str, list[DependencyEntry]] = defaultdict(list)
+        self.dependencies: dict[bytes, dict[DependencyEntry, int]] = defaultdict(dict)
         self.last_fetch = datetime.fromtimestamp(0)
         self.last_object_save = datetime.fromtimestamp(0)
         self.last_model_save = datetime.fromtimestamp(0)
@@ -116,15 +116,17 @@ class InMemoryStorageProvider(StorageProvider):
         objects: Mapping[ContainerLocation, Mapping[ObjectID, Buffer]],
     ) -> None:
         for dependency in dependencies:
-            for container_name, obj, path in dependency.dependencies:
-                self.dependencies[path].append(
-                    DependencyEntry(
-                        dependency.savepoints_range.start,
-                        dependency.savepoints_range.end,
-                        container_name,
-                        dependency.configuration,
-                        obj,
-                    )
+            for container_name, obj, (key, mask) in dependency.dependencies:
+                dependency_object = DependencyEntry(
+                    dependency.savepoints_range.start,
+                    dependency.savepoints_range.end,
+                    container_name,
+                    dependency.configuration,
+                    obj,
+                )
+                dependency_objects = self.dependencies[key]
+                dependency_objects[dependency_object] = (
+                    dependency_objects.get(dependency_object, 0) | mask
                 )
             if dependency.has_custom_invalidation():
                 storage = [
@@ -135,20 +137,18 @@ class InMemoryStorageProvider(StorageProvider):
 
         for location, object_dict in objects.items():
             self.storage.setdefault(location, {})
-            for key, value in object_dict.items():
-                self.storage[location][key] = bytes(value)
+            for object_id, value in object_dict.items():
+                self.storage[location][object_id] = bytes(value)
 
         self.last_object_save = datetime.now()
 
     def _invalidate(
-        self, invalidation_list: ModelPathSet, additional_objects: list[ObjectsToInvalidate]
+        self, invalidation_list: Dependencies, additional_objects: list[ObjectsToInvalidate]
     ) -> InvalidatedObjects:
         invalidated: InvalidatedObjects = defaultdict(set)
 
         # Set of entries that will be collected from self.dependencies
         object_to_delete: set[DependencyEntry] = set()
-        # Keys that exist on self.dependencies that will be deleted
-        paths_to_delete: list[str] = []
 
         # Append the additional objects to delete
         for object_set in additional_objects:
@@ -163,11 +163,19 @@ class InMemoryStorageProvider(StorageProvider):
                     )
                 )
 
-        # Retrieve entries from self.dependencies that match the provided paths
-        for path in invalidation_list:
-            if path in self.dependencies:
-                paths_to_delete.append(path)
-                object_to_delete.update(self.dependencies[path])
+        # Match the changed bits, retaining dependencies on other bits of a key.
+        for key, changed_mask in invalidation_list:
+            dependency_objects = self.dependencies.get(key, {})
+            for dependency_object, mask in list(dependency_objects.items()):
+                if mask & changed_mask:
+                    object_to_delete.add(dependency_object)
+                    remaining = mask & ~changed_mask
+                    if remaining:
+                        dependency_objects[dependency_object] = remaining
+                    else:
+                        del dependency_objects[dependency_object]
+            if key in self.dependencies and not dependency_objects:
+                del self.dependencies[key]
 
         # For each DependencyEntry, find the matching entries in self.storage
         # TODO: this double loop is very inefficient
@@ -194,10 +202,6 @@ class InMemoryStorageProvider(StorageProvider):
                 k: v for k, v in self.storage[container_loc].items() if k not in objects_to_delete
             }
 
-        # Delete the paths that were previously found
-        for path in paths_to_delete:
-            del self.dependencies[path]
-
         self.last_change = datetime.now()
         return dict(invalidated)
 
@@ -210,11 +214,11 @@ class InMemoryStorageProvider(StorageProvider):
     def set_model(
         self,
         new_model: Model,
-        changed_paths: ModelPathSet,
+        changed_dependencies: Dependencies,
         custom_invalidations: list[ObjectsToInvalidate],
         model_bytes: bytes | None = None,
     ) -> SetModelResult:
-        invalidated = self._invalidate(changed_paths, custom_invalidations)
+        invalidated = self._invalidate(changed_dependencies, custom_invalidations)
         if self.model != new_model:
             self.epoch += 1
         self.model = new_model.clone()

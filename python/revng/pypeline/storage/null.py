@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import AsyncGenerator, Iterable, Mapping
 
 from revng.pypeline import __version__ as version
-from revng.pypeline.model import Model, ModelPathSet
+from revng.pypeline.model import Dependencies, Model
 from revng.pypeline.object import ObjectID
 from revng.pypeline.pipeline import Pipeline
 from revng.pypeline.task.pipe import PipeCustomInvalidation
@@ -91,7 +91,7 @@ class NullStorageProvider(StorageProvider):
     def set_model(
         self,
         new_model: Model,
-        changed_paths: ModelPathSet,
+        changed_dependencies: Dependencies,
         custom_invalidations: list[ObjectsToInvalidate],
         model_bytes: bytes | None = None,
     ) -> SetModelResult:

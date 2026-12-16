@@ -16,6 +16,18 @@ NAMESPACE_BEGIN(NB_NAMESPACE)
 NAMESPACE_BEGIN(detail)
 
 template<>
+struct type_caster<revng::ModelObjectDependency> {
+  NB_TYPE_CASTER(revng::ModelObjectDependency, const_name("tuple[bytes, int]"))
+
+  static handle from_cpp(const revng::ModelObjectDependency &Value,
+                         rv_policy,
+                         cleanup_list *) {
+    nanobind::bytes Key(Value.Key.data(), Value.Key.size());
+    return nanobind::make_tuple(Key, Value.Mask).release();
+  }
+};
+
+template<>
 struct type_caster<revng::pypeline::Request> {
   NB_TYPE_CASTER(revng::pypeline::Request,
                  const_name("list[revng.pypeline.object.ObjectSet]"))

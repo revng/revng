@@ -102,6 +102,21 @@ deserializeModel(llvm::ArrayRef<uint8_t> Input,
                             + llvm::toString(MaybeModel2.takeError()));
 }
 
+static llvm::Expected<std::vector<revng::ModelObjectDependency>>
+modelPathsToDependencies(nanobind::iterable StringPaths) {
+  std::vector<TupleTreePath> Paths;
+  for (nanobind::handle StringPath : StringPaths) {
+    llvm::StringRef StringPathRef = nanobind::cast<llvm::StringRef>(StringPath);
+    auto Parsed = stringAsPath<model::Binary>(StringPathRef);
+    if (not Parsed)
+      return revng::createError("Invalid model dependency "
+                                "path: "
+                                + StringPathRef);
+    Paths.push_back(*Parsed);
+  }
+  return revng::ModelObjectDependency::fromPaths(Paths);
+};
+
 NB_MODULE(_pipebox, m) {
   using namespace nanobind::literals;
   using namespace revng::pypeline::helpers::python;
@@ -228,6 +243,7 @@ NB_MODULE(_pipebox, m) {
     .def(nanobind::init<>())
     .def("__len__", &ModelDiff::size)
     .def("paths", &ModelDiff::paths)
+    .def("changed_model_objects", &ModelDiff::changedModelObjects)
     .def("serialize", [](ModelDiff &Handle) {
       llvm::SmallVector<char, 0> Buffer = Handle.serialize();
       return nanobind::bytes(Buffer.data(), Buffer.size());
@@ -238,6 +254,7 @@ NB_MODULE(_pipebox, m) {
   nanobind::class_<Model>(m, "Model", ModelBaseClass)
     .def(nanobind::init<>())
     .def_ro_static("identifier", &"revng")
+    .def_static("paths_to_dependencies", &modelPathsToDependencies)
     .def_static("model_name", []() { return nanobind::str("revng.yml"); })
     .def_static("mime_type",
                 []() { return nanobind::str("application/x-yaml"); })
