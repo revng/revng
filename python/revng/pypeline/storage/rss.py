@@ -25,7 +25,7 @@ import yaml
 from httpx2 import AsyncClient
 
 from revng.pypeline import __version__ as version
-from revng.pypeline.model import Model, ModelPathSet
+from revng.pypeline.model import Dependencies, Model, ModelObjectDependency
 from revng.pypeline.object import ObjectID
 from revng.pypeline.pipeline import Pipeline
 from revng.pypeline.task.pipe import PipeCustomInvalidation
@@ -39,6 +39,18 @@ from .file_provider import FileRequest
 from .storage_provider import ContainerLocation, FileStorageEntry, LockType, ObjectsToInvalidate
 from .storage_provider import PipeDependencies, ProjectID, ProjectMetadata, SetModelResult
 from .storage_provider import StorageProvider, StorageProviderFactory
+
+
+# TODO: convert the RSS client/server to use hash+mask directly, avoiding using
+#       this function to duplicate all the entries per bit in the bitmask
+def _dependency_tokens(dependency: ModelObjectDependency) -> Iterable[str]:
+    """Expand a mask for RSS servers that match dependency strings by equality."""
+    key, mask = dependency
+    encoded = b64encode(key).decode()
+    while mask:
+        bit = mask & -mask
+        yield f"/{encoded}/{bit.bit_length() - 1}"
+        mask ^= bit
 
 
 @dataclass
@@ -405,8 +417,9 @@ class RSSStorageProvider(StorageProvider):
                 },
                 "configuration_id": dependency.configuration,
                 "dependencies": [
-                    [container_id, _object_id_to_str(object_id), model_path]
-                    for container_id, object_id, model_path in dependency.dependencies
+                    [container_id, _object_id_to_str(object_id), token]
+                    for container_id, object_id, read in dependency.dependencies
+                    for token in _dependency_tokens(read)
                 ],
             }
             deps_json.append(dependency_entry)
@@ -457,12 +470,14 @@ class RSSStorageProvider(StorageProvider):
     def set_model(
         self,
         new_model: Model,
-        changed_paths: ModelPathSet,
+        changed_dependencies: Dependencies,
         custom_invalidations: list[ObjectsToInvalidate],
         model_bytes: bytes | None = None,
     ) -> SetModelResult:
         invalidation_json = {
-            "invalidation_list": list(changed_paths),
+            "invalidation_list": [
+                token for d in changed_dependencies for token in _dependency_tokens(d)
+            ],
             "additional_objects": [
                 {
                     "savepoint_range": {

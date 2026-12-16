@@ -8,6 +8,7 @@ revng_add_analyses_library_internal(
   Binary.cpp
   ABIDefinition.cpp
   CommonTypeMethods.cpp
+  Dependencies.cpp
   FunctionTags.cpp
   InlineSegmentGlobalGetters.cpp
   GlobalVariableBuilder.cpp

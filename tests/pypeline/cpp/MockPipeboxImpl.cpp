@@ -9,6 +9,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 
+#include "revng/PipeboxCommon/Helpers/PipeRunPipes/Helpers.h"
 #include "revng/PipeboxCommon/Model.h"
 #include "revng/PipeboxCommon/ObjectID.h"
 
@@ -132,8 +133,12 @@ CreateEntryPipe::run(const Model &TheModel,
                      RootStringContainer &Container) {
   revng_assert(Outgoing.size() == 1);
   revng_assert(Outgoing[0].size() == 1);
+  ObjectDependenciesHelper Dependencies(TheModel, Outgoing, 1);
+  TheModel.get()->Architecture();
+  TheModel.get()->DefaultABI();
   Container.getStorage() = "foo";
-  return { {}, {} };
+  Dependencies.commitUniqueTarget(0);
+  return { Dependencies.takeDependencies(), {} };
 }
 
 //

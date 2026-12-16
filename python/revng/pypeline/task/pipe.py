@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Annotated, Optional, final
 
 from revng.pypeline.container import Configuration, Container, ContainerID
-from revng.pypeline.model import ModelDiff, ModelPath, ReadOnlyModel
+from revng.pypeline.model import ModelDiff, ModelObjectDependency, ReadOnlyModel
 from revng.pypeline.object import ObjectID, ObjectSet
 from revng.pypeline.storage.file_provider import FileProvider, FileRequest
 from revng.pypeline.utils.cabc import ABC, abstractmethod
@@ -15,7 +15,7 @@ from revng.pypeline.utils.cabc import ABC, abstractmethod
 from .task import TaskArgument, TaskArgumentAccess
 
 PipeObjectDependencies = Annotated[
-    list[list[tuple[ObjectID, ModelPath]]],
+    list[list[tuple[ObjectID, ModelObjectDependency]]],
     """
     A list representing the dependencies between the an object (in a certain
     container) produced by a Pipe. As the Pipe doesn't know the container
@@ -41,7 +41,7 @@ class PipeDependencies:
 
 
 ObjectDependencies = Annotated[
-    list[tuple[ContainerID, ObjectID, ModelPath]],
+    list[tuple[ContainerID, ObjectID, ModelObjectDependency]],
     """
     A list representing the dependencies between the an object (in a certain container) produced
     by a certain task and the model.

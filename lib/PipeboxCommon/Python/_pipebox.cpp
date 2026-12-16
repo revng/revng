@@ -228,6 +228,7 @@ NB_MODULE(_pipebox, m) {
     .def(nanobind::init<>())
     .def("__len__", &ModelDiff::size)
     .def("paths", &ModelDiff::paths)
+    .def("changed_model_objects", &ModelDiff::changedModelObjects)
     .def("serialize", [](ModelDiff &Handle) {
       llvm::SmallVector<char, 0> Buffer = Handle.serialize();
       return nanobind::bytes(Buffer.data(), Buffer.size());
@@ -238,6 +239,13 @@ NB_MODULE(_pipebox, m) {
   nanobind::class_<Model>(m, "Model", ModelBaseClass)
     .def(nanobind::init<>())
     .def_ro_static("identifier", &"revng")
+    .def_static("paths_to_dependencies",
+                [](nanobind::iterable Paths) {
+                  std::vector<std::string> Strings;
+                  for (nanobind::handle Path : Paths)
+                    Strings.push_back(nanobind::cast<std::string>(Path));
+                  return Model::encodeDependencyPaths(Strings);
+                })
     .def_static("model_name", []() { return nanobind::str("revng.yml"); })
     .def_static("mime_type",
                 []() { return nanobind::str("application/x-yaml"); })

@@ -27,9 +27,12 @@ configure_file(pipebox.py "${CMAKE_CURRENT_BINARY_DIR}" COPYONLY)
 # Add tests that use libmockPipebox
 #
 revng_add_test(
-  NAME pypeline-cpp-test COMMAND
+  NAME
+  pypeline-cpp-test
+  COMMAND
   "${CMAKE_CURRENT_SOURCE_DIR}/python_cpp_test.py"
-  "${CMAKE_CURRENT_BINARY_DIR}/libmockPipebox.so")
+  "${CMAKE_CURRENT_BINARY_DIR}/libmockPipebox.so"
+  "$<TARGET_FILE:pypeline-run-pipe>")
 set_tests_properties(
   pypeline-cpp-test
   PROPERTIES
