@@ -11,12 +11,14 @@
 #include "nanobind/stl/string.h"
 #include "nanobind/stl/vector.h"
 
+#include "llvm/Support/Progress.h"
 #include "llvm/Support/Signals.h"
 
 #include "revng/ADT/SetOperations.h"
 #include "revng/PipeboxCommon/Helpers/Python/Casters.h"
 #include "revng/PipeboxCommon/Helpers/Python/Helpers.h"
 #include "revng/PipeboxCommon/Helpers/Python/Registry.h"
+#include "revng/PipeboxCommon/Helpers/Python/Task.h"
 #include "revng/PipeboxCommon/Model.h"
 #include "revng/Support/InitRevng.h"
 
@@ -175,6 +177,18 @@ NB_MODULE(_pipebox, m) {
       signal(SigNumber, Handler);
   };
   m.def("initialize", Initialize);
+
+  // Register the Task class
+  auto TaskBase = importObject("revng.pypeline.utils.progress.Task");
+  nanobind::class_<Task>(m, "Task", TaskBase)
+    .def("__init__", &Task::create, "total_steps"_a, "name"_a = "")
+    .def("name", &Task::name)
+    .def("step_name", &Task::stepName)
+    .def("step_index", &Task::stepIndex)
+    .def("total_steps", &Task::totalSteps)
+    .def("completed", &Task::completed)
+    .def("advance", &Task::advance, "name"_a = "", "single_subtask"_a = false)
+    .def("complete", &Task::complete);
 
   // Register the Buffer class
   nanobind::class_<revng::pypeline::Buffer>(m, "Buffer")

@@ -2,8 +2,19 @@
 # This file is distributed under the MIT License. See LICENSE.md for details.
 #
 
+import enum
+
 # The singleton registry of subclasses for all classes decorated with `registry`
 _REGISTRY_SINGLETON: dict[type, dict[str, type]] = {}
+
+
+class Singleton(enum.Enum):
+    # Any number of subclasses can be registered
+    NO = enum.auto()
+    # At most one subclass can be registered
+    YES = enum.auto()
+    # Like YES, but register the base class if no subclass is registered
+    FALLBACK_TO_BASE = enum.auto()
 
 
 def get_registry[T](cls: type[T]) -> dict[str, type[T]]:
@@ -32,7 +43,9 @@ def get_singleton[T](cls: type[T]) -> type[T]:
     return next(iter(ty_registry.values()))
 
 
-def register_all_subclasses(cls: type, *, singleton: bool = False, use_name: bool = False) -> None:
+def register_all_subclasses(
+    cls: type, *, singleton: Singleton = Singleton.NO, use_name: bool = False
+) -> None:
     """
     Register all subclasses of the given class `cls` in the global registry.
     """
@@ -51,11 +64,18 @@ def register_all_subclasses(cls: type, *, singleton: bool = False, use_name: boo
             leafs.extend(find_leafs(subclass))
         return leafs
 
-    for leaf in find_leafs(cls):
-        key = leaf.name if use_name else leaf.__name__  # type: ignore[attr-defined]
-        _REGISTRY_SINGLETON[cls][key] = leaf
+    def register(c: type) -> None:
+        key = c.name if use_name else c.__name__  # type: ignore[attr-defined]
+        _REGISTRY_SINGLETON[cls][key] = c
 
-    if singleton and len(_REGISTRY_SINGLETON[cls]) > 1:
+    for subclass in cls.__subclasses__():
+        for leaf in find_leafs(subclass):
+            register(leaf)
+
+    if singleton == Singleton.FALLBACK_TO_BASE and not _REGISTRY_SINGLETON[cls]:
+        register(cls)
+
+    if singleton != Singleton.NO and len(_REGISTRY_SINGLETON[cls]) > 1:
         raise ValueError(
             f"Expected exactly one singleton for {cls}, but found "
             f"{len(_REGISTRY_SINGLETON[cls])}: {list(_REGISTRY_SINGLETON[cls].keys())}"
