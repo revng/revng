@@ -19,7 +19,8 @@ private:
 
 public:
   ModelDiff() = default;
-  ModelDiff(TupleTreeDiff<model::Binary> Diff) : Diff(Diff) {}
+  explicit ModelDiff(TupleTreeDiff<model::Binary> Diff) :
+    Diff(std::move(Diff)) {}
 
   std::set<revng::pypeline::ModelPath> paths() const { return Diff.paths(); }
 
