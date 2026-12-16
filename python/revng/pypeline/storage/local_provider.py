@@ -31,6 +31,7 @@ from revng.pypeline.utils import Locked, crypto_hash
 from revng.pypeline.utils.db_migrator import DBMigrator
 from revng.pypeline.utils.logger import pypeline_logger
 from revng.pypeline.utils.pipeline import get_pipeline_description
+from revng.pypeline.utils.progress import task
 from revng.pypeline.utils.registry import get_singleton
 
 from .file_provider import FileRequest
@@ -538,7 +539,8 @@ class LocalStorageProvider(StorageProvider):
         dependencies: list[PipeDependencies],
         objects: Mapping[ContainerLocation, Mapping[ObjectID, Buffer]],
     ) -> None:
-        with self._cursor() as cursor:
+        with task(5, "Store objects") as progress, self._cursor() as cursor:
+            progress.advance("Collect dependencies")
             # Coalesce masks before SQL and resolve each dependency object once
             # per batch.
             # TODO: we could move the mask merging to be a responsibility of the
@@ -558,6 +560,7 @@ class LocalStorageProvider(StorageProvider):
 
             # Intern keys once per batch. Invalidation removes the dictionary
             # entries no longer referenced by any dependency.
+            progress.advance("Intern dependency keys")
             incoming_keys = f"incoming_dependency_keys_{uuid4().hex}"
             cursor.execute(
                 f"CREATE TEMPORARY TABLE {incoming_keys}(key BLOB PRIMARY KEY) "
@@ -578,6 +581,7 @@ class LocalStorageProvider(StorageProvider):
             key_ids = dict(cursor.fetchall())
             cursor.execute(f"DROP TABLE {incoming_keys}")
 
+            progress.advance("Store dependency masks")
             for dependency_object, masks in dependency_objects.items():
                 cursor.execute(
                     "INSERT INTO objects_in_savepoint_range(savepoint_id_start, savepoint_id_end, "
@@ -594,6 +598,7 @@ class LocalStorageProvider(StorageProvider):
                     ((dependency_object_id, key_ids[key], mask) for key, mask in masks.items()),
                 )
 
+            progress.advance("Store custom dependencies")
             for dependency in dependencies:
                 # Save custom dependencies
                 cursor.executemany(
@@ -612,6 +617,7 @@ class LocalStorageProvider(StorageProvider):
                 )
 
             # Save objects
+            progress.advance("Store object contents")
             for location, objects_set in objects.items():
                 cursor.executemany(
                     PUT_QUERY,
@@ -642,7 +648,8 @@ class LocalStorageProvider(StorageProvider):
         table_uuid = uuid4().hex
         # The result that will be returned by this function
         invalidated: InvalidatedObjects = defaultdict(set)
-        with self._cursor() as cursor:
+        with task(4, "Invalidate objects") as progress, self._cursor() as cursor:
+            progress.advance("Prepare changed dependencies")
             # Create the required tables for invalidations, all prefixed with
             # UUID, these are:
             # * model_dependencies_{UUID}: input `model_dependencies`
@@ -673,6 +680,7 @@ class LocalStorageProvider(StorageProvider):
             # Run the actual invalidation (see the comments in
             # `INVALIDATE_QUERY` for an explanation of how it selects the
             # objects to remove)
+            progress.advance("Select affected objects")
             cursor.executescript(
                 INVALIDATE_QUERY.format(objectid_mask=_OBJECTID_MASK, uuid=table_uuid)
             )
@@ -682,6 +690,7 @@ class LocalStorageProvider(StorageProvider):
             # `invalidated_objects_in_savepoint_range` table. Since this table
             # can be quite big, different strategies are used when deleting
             # rows.
+            progress.advance("Delete dependency rows")
             select_dependency_object_ids = (
                 f"SELECT id FROM invalidated_objects_in_savepoint_range_{table_uuid}"
             )
@@ -725,6 +734,7 @@ class LocalStorageProvider(StorageProvider):
 
             # Due to a limitation of sqlite3 only `execute` returns rows,
             # whereas executescript does not
+            progress.advance("Delete object contents")
             cursor.execute(INVALIDATE_QUERY_2.format(uuid=table_uuid))
             # Read the returned rows (the invalidated objects) and insert them
             # into the `invalidated` dictionary

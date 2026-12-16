@@ -493,6 +493,7 @@ set(REVNG_PYPELINE_MODULE_FILES
     revng/pypeline/utils/registry.py
     revng/pypeline/utils/starlette.py
     revng/pypeline/utils/logger.py
+    revng/pypeline/utils/progress.py
     revng/pypeline/utils/cabc.py
     revng/pypeline/utils/naming.py
     revng/pypeline/utils/__init__.py)

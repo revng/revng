@@ -31,6 +31,7 @@ from revng.pypeline.task.pipe import Pipe
 from revng.pypeline.task.requests import Requests
 from revng.pypeline.task.savepoint import SavePoint
 from revng.pypeline.task.task import TaskArgument, TaskArgumentAccess
+from revng.pypeline.utils.progress import Task
 from revng.pypeline.utils.registry import get_registry, get_singleton
 
 
@@ -45,7 +46,7 @@ def check_names(ext):
     ]
 
     # Check that the classes in the registry all came from the ext module
-    for type_ in (Analysis, Container, Kind, ModelDiff, Model, ObjectID, Pipe):
+    for type_ in (Analysis, Container, Kind, ModelDiff, Model, ObjectID, Pipe, Task):
         registry = get_registry(type_)
         for key, value in registry.items():
             if key == "dummy-pipe":

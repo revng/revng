@@ -9,6 +9,7 @@ from revng.pypeline.container import ConfigurationId, ContainerDeclaration, Cont
 from revng.pypeline.object import ObjectID
 from revng.pypeline.storage.storage_provider import ContainerLocation, PipeDependencies
 from revng.pypeline.storage.storage_provider import SavePointsRange, StorageProvider
+from revng.pypeline.utils.progress import task_iter
 
 from .requests import Requests
 from .task import TaskArgument, TaskArgumentAccess
@@ -99,9 +100,14 @@ class SavePoint:
                 serialized_container = containers[decl].serialize(container_incoming)
                 compression = containers[decl].get_compression()
                 if compression is not None:
-                    objects[location] = {
-                        k: compression.compress(v) for k, v in serialized_container.items()
-                    }
+                    compressed_objects = {}
+                    for k, v in task_iter(
+                        serialized_container.items(),
+                        lambda item: str(item[0]),
+                        f"Compress {decl.name}",
+                    ):
+                        compressed_objects[k] = compression.compress(v)
+                    objects[location] = compressed_objects
                 else:
                     objects[location] = serialized_container
 
@@ -121,8 +127,13 @@ class SavePoint:
                 container_data = storage_provider.get(location, container_outgoing)
                 compression = containers[decl].get_compression()
                 if compression is not None:
-                    containers[decl].deserialize(
-                        {k: compression.decompress(v) for k, v in container_data.items()}
-                    )
+                    decompressed_objects = {}
+                    for k, v in task_iter(
+                        container_data.items(),
+                        lambda item: str(item[0]),
+                        f"Decompress {decl.name}",
+                    ):
+                        decompressed_objects[k] = compression.decompress(v)
+                    containers[decl].deserialize(decompressed_objects)
                 else:
                     containers[decl].deserialize(container_data)
