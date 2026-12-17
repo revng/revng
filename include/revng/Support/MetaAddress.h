@@ -1061,10 +1061,11 @@ struct KeyedObjectTraits<MetaAddress>
   : public IdentityKeyedObjectTraits<MetaAddress> {};
 
 inline llvm::hash_code hash_value(const MetaAddress &Address) {
-  return llvm::hash_combine(Address.arch(),
-                            Address.address(),
-                            Address.epoch(),
-                            Address.addressSpace());
+  bool Valid = Address.isValid();
+  return llvm::hash_combine(Address.type(),
+                            Valid ? Address.address() : 0,
+                            Valid ? Address.epoch() : 0,
+                            Valid ? Address.addressSpace() : 0);
 }
 
 namespace std {
