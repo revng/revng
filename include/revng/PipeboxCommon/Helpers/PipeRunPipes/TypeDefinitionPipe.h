@@ -57,6 +57,7 @@ public:
       Instance.runOnTypeDefinition(TypeDefinition);
     }
 
+    T2.complete();
     T1.advance("epilogue");
     return { ODH.takeDependencies(), {} };
   }
