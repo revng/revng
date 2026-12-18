@@ -297,6 +297,55 @@ BOOST_AUTO_TEST_CASE(TestPathAccess) {
   revng_check(getByPath<model::TypeDefinition>(Path, Binary) == &Typedef);
 }
 
+BOOST_AUTO_TEST_CASE(TestPathAssignment) {
+  Binary Binary;
+  auto Set = [&Binary](llvm::StringRef String,
+                       const AllowedTupleTreeTypes<model::Binary> &Value) {
+    auto Path = stringAsPath<model::Binary>(String);
+    BOOST_REQUIRE(Path.has_value());
+    return setByPath(*Path, Binary, Value);
+  };
+
+  BOOST_CHECK(Set("/Version", uint64_t(42)));
+  BOOST_CHECK_EQUAL(Binary.Version(), 42);
+  BOOST_CHECK(not Set("/Version", std::string("wrong type")));
+  BOOST_CHECK_EQUAL(Binary.Version(), 42);
+
+  Function &F = Binary.Functions()[MetaAddress::invalid()];
+  BOOST_CHECK(Set("/Functions/:Invalid/Name", std::string("renamed")));
+  BOOST_CHECK_EQUAL(F.Name(), "renamed");
+
+  Function Replacement(MetaAddress::invalid());
+  Replacement.Name() = "replacement";
+  BOOST_CHECK(Set("/Functions/:Invalid", Replacement));
+  BOOST_CHECK_EQUAL(F.Name(), "replacement");
+
+  auto &&[Typedef, TypedefType] = Binary.makeTypedefDefinition();
+  std::string Prefix = "/TypeDefinitions/" + toString(Typedef.key())
+                       + "/TypedefDefinition::";
+  BOOST_CHECK(Set(Prefix + "Name", std::string("renamed_type")));
+  BOOST_CHECK_EQUAL(Typedef.Name(), "renamed_type");
+
+  // Validate the path before replacing a non-null pointer with a null one.
+  auto Primitive = model::PrimitiveType::make(PrimitiveKind::Unsigned, 8);
+  Typedef.UnderlyingType() = Primitive;
+  BOOST_CHECK(Set(Prefix + "UnderlyingType", model::UpcastableType::empty()));
+  BOOST_CHECK(Typedef.UnderlyingType() == nullptr);
+
+  using FunctionsType = std::decay_t<decltype(Binary.Functions())>;
+  BOOST_CHECK(Set("/Functions", FunctionsType{}));
+  BOOST_CHECK(Binary.Functions().empty());
+  BOOST_CHECK(not Set("/Functions/:Invalid", Replacement));
+  BOOST_CHECK(Binary.Functions().empty());
+
+  // Neither an empty path nor an out-of-range field index selects a value.
+  BOOST_CHECK(not setByPath({}, Binary, uint64_t(0)));
+  TupleTreePath InvalidPath;
+  InvalidPath.push_back(std::tuple_size_v<model::Binary>);
+  BOOST_CHECK(not setByPath(InvalidPath, Binary, uint64_t(0)));
+  BOOST_CHECK_EQUAL(Binary.Version(), 42);
+}
+
 BOOST_AUTO_TEST_CASE(TestCompositeScalar) {
   // MetaAddress pair
   {
