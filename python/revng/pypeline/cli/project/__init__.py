@@ -16,7 +16,7 @@ from revng.pypeline.utils import cache_directory
 from .analyze import analyze
 from .artifact import artifact
 from .daemon import run_daemon
-from .dump_pipeline import dump_pipeline
+from .dump_pipeline import dump_pipeline, dump_pipeline_graph
 
 
 def parse_pipeline_path(path: str, ctx: ClickContext):
@@ -67,3 +67,4 @@ project.add_command(analyze)
 project.add_command(artifact)
 project.add_command(run_daemon, name="daemon")
 project.add_command(dump_pipeline, name="dump-pipeline")
+project.add_command(dump_pipeline_graph, name="dump-pipeline-graph")

@@ -140,8 +140,10 @@ class ImportFiles(Pipe):
 
         containers[0].deserialize({root_object: buffer.getvalue()})
 
-        dependencies = [(root_object, f"/Binaries/{i}/Hash") for i in indexes]
-        dependencies.append((root_object, "/Binaries"))
+        reads = model.paths_to_dependencies(
+            [*(f"/Binaries/{i}/Hash" for i in indexes), "/Binaries"]
+        )
+        dependencies = [(root_object, dependency) for dependency in reads]
 
         return PipeDependencies([dependencies])
 

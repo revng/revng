@@ -11,6 +11,7 @@
 #include "revng/Model/Pass/PurgeUnnamedAndUnreachableTypes.h"
 #include "revng/Model/RawFunctionDefinition.h"
 #include "revng/Model/TypeDefinition.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/IRHelpers.h"
 #include "revng/TupleTree/TupleTree.h"
 
@@ -122,7 +123,7 @@ static void convertFunctionsToCABI(TupleTree<model::Binary> &Model,
       revng_assert(!New->isEmpty());
 
       // and verifies
-      if (VerifyLog.isEnabled())
+      if (ExpensiveChecks)
         New->get()->verify(true);
 
       revng_log(Log, "Function Conversion Successful: " << toString(*New));

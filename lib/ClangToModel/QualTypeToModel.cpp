@@ -318,7 +318,7 @@ Converter::convert(const QualType &QT) {
   if (const BuiltinType *AsBuiltinType = QT->getAs<BuiltinType>()) {
     R = makePrimitive(AsBuiltinType, QT);
 
-  } else if (const PointerType *Pointer = QT->getAs<PointerType>()) {
+  } else if (const auto *Pointer = QT->getAs<clang::PointerType>()) {
     QualType Pointee = Pointer->getPointeeType();
     R = model::PointerType::make(rc_recur convert(Pointee),
                                  Binary.Architecture());

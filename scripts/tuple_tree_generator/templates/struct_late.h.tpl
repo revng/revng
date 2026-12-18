@@ -212,6 +212,14 @@ static_assert(Yamlizable<std::vector</*= struct | user_fullname =*/>>,
               "std::vector</*= struct | user_fullname =*/> must be YAMLizable");
 /** endif **/
 
+/** if upcastable **/
+extern template
+void llvm::yaml::yamlize(llvm::yaml::IO &io, UpcastablePointer</*= struct | user_fullname =*/> &Val, bool, llvm::yaml::EmptyContext &Ctx);
+/** else **/
+extern template
+void llvm::yaml::yamlize(llvm::yaml::IO &io, /*= struct | user_fullname =*/ &Val, bool, llvm::yaml::EmptyContext &Ctx);
+/** endif **/
+
 /** if root_type == struct.name **/
 namespace /*= namespace =*/ {
 
@@ -314,9 +322,6 @@ void TupleTree</*= base_namespace =*/::/*= root_type =*/>::visitImpl(typename Tu
                                          typename TupleTreeVisitor</*= base_namespace =*/::/*= root_type =*/>::VisitorBase &Post);
 
 extern template
-void llvm::yaml::yamlize(llvm::yaml::IO &io, /*= base_namespace =*/::/*= root_type =*/ &Val, bool, llvm::yaml::EmptyContext &Ctx);
-
-extern template
 void llvm::yaml::yamlize(llvm::yaml::IO &io, TupleTreeDiff</*= base_namespace =*/::/*= root_type =*/> &Val, bool, llvm::yaml::EmptyContext &Ctx);
 
 extern template
@@ -334,9 +339,6 @@ bool TupleTree</*= base_namespace =*/::/*= root_type =*/>::verifyReferences(bool
 /** endif **/
 
 /**- if emit_tracking **/
-
-extern template
-ReadFields revng::Tracking::collect(const /*= base_namespace =*/::/*= struct.name =*/ &LHS);
 
 extern template
 void revng::Tracking::clearAndResume(const /*= base_namespace =*/::/*= struct.name =*/ &LHS);

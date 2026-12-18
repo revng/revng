@@ -40,12 +40,15 @@ class Subcommand(abc.ABC):
     def handle(self, args, schema: Schema): ...
 
     @staticmethod
-    def handle_single_file_output(output: str | None, source: str):
+    def handle_single_file_output(output: str | Path | None, source: str):
         if output:
             output_path = Path(output)
             # Ensure the containing directory is created
             output_path.parent.mkdir(exist_ok=True)
-            output_path.write_text(source, encoding="utf-8")
+            # Check if the contents have actually changed. This is to avoid
+            # unnecessary rebuilds due to changes to the file's mtime
+            if not output_path.exists() or output_path.read_text(encoding="utf-8") != source:
+                output_path.write_text(source, encoding="utf-8")
         else:
             sys.stdout.write(source)
 
@@ -77,10 +80,7 @@ class CppSubcommand(Subcommand):
 
         output_dir = Path(args.output_dir)
         for output_path, output_source in sources.items():
-            full_output_path = output_dir / output_path
-            # Ensure the containing directory is created
-            full_output_path.parent.mkdir(exist_ok=True)
-            full_output_path.write_text(output_source)
+            self.handle_single_file_output(output_dir / output_path, output_source)
 
     @staticmethod
     def run_clang_format(source: str) -> str:

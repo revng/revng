@@ -11,6 +11,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 
 #include "revng/ADT/FilteredGraphTraits.h"
+#include "revng/Support/CommandLine.h"
 
 #include "DLAStep.h"
 #include "UnvisitedView.h"
@@ -119,7 +120,7 @@ bool PushDownPointers::runOnTypeSystem(LayoutTypeSystem &TS) {
 
   bool Changed = false;
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   // A pointer pushed down below Parent points to a grandparent at offset 0 of
@@ -196,7 +197,7 @@ bool PushDownPointers::runOnTypeSystem(LayoutTypeSystem &TS) {
     }
   }
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   return Changed;

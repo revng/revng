@@ -13,6 +13,7 @@ import yaml
 
 from revng.pypeline.runner_context import RunnerContext
 from revng.pypeline.utils import PypelineException
+from revng.pypeline.utils.progress import task, task_iter
 
 from .analysis import Analysis, AnalysisList
 from .container import Container, ContainerDeclaration
@@ -119,6 +120,7 @@ class Pipeline:
         "analysis_lists",
         "savepoint_id_to_artifact",
         "savepoint_id_to_name",
+        "node_count",
     )
 
     def __init__(
@@ -208,6 +210,8 @@ class Pipeline:
             if isinstance(node.task, SavePoint):
                 assert node.savepoint_range is not None
                 self.savepoint_id_to_name[node.savepoint_range.start] = node.task.name
+
+        self.node_count = id_index + 1
 
         for name, artifact in self.artifacts.items():
             if name != artifact.name:
@@ -383,6 +387,7 @@ class Pipeline:
                 return SavepointScheduledTask(pipeline_node, model, storage_provider, configuration)
 
         tasks: DefaultDictFromKey[PipelineNode, ScheduledTask] = DefaultDictFromKey(task_generator)
+        used_declatations: set[str] = set()
         # The pipeline is a tree, so we can just unroll the predecessors,
         # When we parallelize, we will make a subclass that overrides this method,
         # and probably it will first call it to produce the initial schedule and
@@ -391,92 +396,98 @@ class Pipeline:
         node: PipelineNode = target_node
         node_outgoing_requests = requests
 
-        while not node_outgoing_requests.empty():
-            pypeline_logger.debug_log(f"Scheduling node {node}")
-            pypeline_logger.debug_log(f"Outgoing requests: {node_outgoing_requests}")
-            orig = repr(node_outgoing_requests)
-            # Each node should remove the requests it can handle
-            # and add the requests it needs to satisfy the task
-            node_ingoing_requests = node.prerequisites_for(
-                model=model,
-                requests=node_outgoing_requests,
-                configuration=configuration,
-                storage_provider=storage_provider,
-            )
-            assert orig == repr(node_outgoing_requests), (
-                f"Node {node} modified the outgoing requests, which is not allowed. "
-                f"Original: {orig}, modified: {node_outgoing_requests}"
-            )
-            pypeline_logger.debug_log(f"Computed Ingoing requests: {node_ingoing_requests}")
-            # Store the computed requests so that we can use them in the run method
-            tasks[node].add_requests(node_ingoing_requests, node_outgoing_requests)
-            # If the node has no predecessors, we are done, but
-            # we need to check that it has no requests left
-            if not node.predecessors:
-                assert node_ingoing_requests.empty(), (
-                    f"Node {node} has no predecessors, but it still has "
-                    f"requests: {node_ingoing_requests.minimize()}"
+        with task(2, "Schedule pipeline") as progress:
+            progress.advance("Schedule pipeline")
+            while not node_outgoing_requests.empty():
+                pypeline_logger.debug_log(f"Scheduling node {node}")
+                pypeline_logger.debug_log(f"Outgoing requests: {node_outgoing_requests}")
+                orig = repr(node_outgoing_requests)
+                # Each node should remove the requests it can handle
+                # and add the requests it needs to satisfy the task
+                node_ingoing_requests = node.prerequisites_for(
+                    model=model,
+                    requests=node_outgoing_requests,
+                    configuration=configuration,
+                    storage_provider=storage_provider,
                 )
-                break
+                assert orig == repr(node_outgoing_requests), (
+                    f"Node {node} modified the outgoing requests, which is not allowed. "
+                    f"Original: {orig}, modified: {node_outgoing_requests}"
+                )
+                pypeline_logger.debug_log(f"Computed Ingoing requests: {node_ingoing_requests}")
+                # Store the computed requests so that we can use them in the run method
+                tasks[node].add_requests(node_ingoing_requests, node_outgoing_requests)
+                # If the node has no predecessors, we are done, but
+                # we need to check that it has no requests left
+                if not node.predecessors:
+                    assert node_ingoing_requests.empty(), (
+                        f"Node {node} has no predecessors, but it still has "
+                        f"requests: {node_ingoing_requests.minimize()}"
+                    )
+                    break
 
-            assert len(node.predecessors) == 1, (
-                f"Node {node} has multiple predecessors, but we assume a tree structure. "
-                f"Predecessors: {node.predecessors}"
-            )
-            predecessor = node.predecessors[0]
-            tasks[node].dependencies.append(tasks[predecessor])
-            # Recurse on THE predecessor, its outgoing requests will be the
-            # ingoing requests of the current node
-            node = predecessor
-            node_outgoing_requests = node_ingoing_requests
+                assert len(node.predecessors) == 1, (
+                    f"Node {node} has multiple predecessors, but we assume a tree structure. "
+                    f"Predecessors: {node.predecessors}"
+                )
+                predecessor = node.predecessors[0]
+                tasks[node].dependencies.append(tasks[predecessor])
+                # Recurse on THE predecessor, its outgoing requests will be the
+                # ingoing requests of the current node
+                node = predecessor
+                node_outgoing_requests = node_ingoing_requests
 
-        # Here the task list has been decided, these are now iterated to apply
-        # the following optimizations:
-        # * Reduce the set of container declarations to those that are actually
-        #   necessary to run the schedule
-        # * Compact incoming and outgoing of each task to their reduced version
-        # * Skip tasks where nothing in outgoing is actually written by the task
-        #
-        # These could be derived by using a dataflow-based approach to the
-        # pipeline, where each pipe binds its inputs to the predecessor's pipe
-        # output, but in the general case (with RW pipes) this turns into
-        # having a mini-programming language and applying SSA analysis and the
-        # like to deduplicate the containers (that, in the general case, need
-        # to be duplicated at each node of the dataflow).
-        scheduled_task: ScheduledTask | None = tasks[target_node]
-        parent_scheduled_task: ScheduledTask | None = None
-        used_declatations: set[str] = set()
+            # Here the task list has been decided, these are now iterated to
+            # apply the following optimizations:
+            # * Reduce the set of container declarations to those that are
+            #   actually necessary to run the schedule
+            # * Compact incoming and outgoing of each task to their reduced
+            #   version
+            # * Skip tasks where nothing in outgoing is actually written by the
+            #   task
+            #
+            # These could be derived by using a dataflow-based approach to the
+            # pipeline, where each pipe binds its inputs to the predecessor's
+            # pipe output, but in the general case (with RW pipes) this turns
+            # into having a mini-programming language and applying SSA analysis
+            # and the like to deduplicate the containers (that, in the general
+            # case, need to be duplicated at each node of the dataflow).
+            scheduled_task: ScheduledTask | None = tasks[target_node]
+            parent_scheduled_task: ScheduledTask | None = None
 
-        while scheduled_task is not None:
-            # Assume that the schedule is a straight line, so a task has at
-            # most one dependency
-            assert len(scheduled_task.dependencies) in (0, 1)
+            progress.advance("Optimize schedule")
+            while scheduled_task is not None:
+                # Assume that the schedule is a straight line, so a task has at
+                # most one dependency
+                assert len(scheduled_task.dependencies) in (0, 1)
 
-            # Reduce incoming and outgoing
-            scheduled_task.incoming = scheduled_task.incoming.minimize()
-            scheduled_task.outgoing = scheduled_task.outgoing.minimize()
+                # Reduce incoming and outgoing
+                scheduled_task.incoming = scheduled_task.incoming.minimize()
+                scheduled_task.outgoing = scheduled_task.outgoing.minimize()
 
-            # Figure out if a task will actually produce outputs
-            written_out = Requests()
-            for argument in scheduled_task.node.arguments:
-                if argument.access != TaskArgumentAccess.READ:
-                    container_decl = argument.declaration()
-                    if container_decl in scheduled_task.outgoing:
-                        written_out[container_decl] = scheduled_task.outgoing[container_decl]
+                # Figure out if a task will actually produce outputs
+                written_out = Requests()
+                for argument in scheduled_task.node.arguments:
+                    if argument.access != TaskArgumentAccess.READ:
+                        container_decl = argument.declaration()
+                        if container_decl in scheduled_task.outgoing:
+                            written_out[container_decl] = scheduled_task.outgoing[container_decl]
 
-            if written_out.empty() and parent_scheduled_task is not None:
-                # If here the task does not actually need to produce anything
-                # and can be skipped, by "glueing" its dependencies onto the parent
-                assert [scheduled_task] == parent_scheduled_task.dependencies
-                parent_scheduled_task.dependencies = scheduled_task.dependencies
-            else:
-                used_declatations.update(x.name for x in scheduled_task.node.argument_declarations)
-                parent_scheduled_task = scheduled_task
+                if written_out.empty() and parent_scheduled_task is not None:
+                    # If here the task does not actually need to produce anything
+                    # and can be skipped, by "glueing" its dependencies onto the parent
+                    assert [scheduled_task] == parent_scheduled_task.dependencies
+                    parent_scheduled_task.dependencies = scheduled_task.dependencies
+                else:
+                    used_declatations.update(
+                        x.name for x in scheduled_task.node.argument_declarations
+                    )
+                    parent_scheduled_task = scheduled_task
 
-            if len(scheduled_task.dependencies) == 1:
-                scheduled_task = scheduled_task.dependencies[0]
-            else:
-                scheduled_task = None
+                if len(scheduled_task.dependencies) == 1:
+                    scheduled_task = scheduled_task.dependencies[0]
+                else:
+                    scheduled_task = None
 
         return Schedule(
             {v for v in self.declarations if v.name in used_declatations},
@@ -531,28 +542,34 @@ class Pipeline:
                     f"because analysis {analysis_name} is not available"
                 )
 
-        for analysis_name in analysis_list.analyses:
-            pypeline_logger.debug_log(f"Running analysis {analysis_name}")
-            analysis = self.analyses[analysis_name]
-            # Build the requests for the analysis
-            requests = Requests()
-            for container_decl in analysis.bindings:
-                requests[container_decl] = model.all_objects(container_decl.container_type.kind)
+        # Perform the storage cleanups once, after all the analyses have run
+        with storage_provider.hold_cleanups():
+            for analysis_name in task_iter(
+                analysis_list.analyses,
+                lambda x: f"Analysis: {x}",
+                f"Analysis list: {analysis_list.name}",
+            ):
+                pypeline_logger.debug_log(f"Running analysis {analysis_name}")
+                analysis = self.analyses[analysis_name]
+                # Build the requests for the analysis
+                requests = Requests()
+                for container_decl in analysis.bindings:
+                    requests[container_decl] = model.all_objects(container_decl.container_type.kind)
 
-            new_model, invalidated = self.run_analysis(
-                model=model,
-                analysis_name=analysis_name,
-                requests=requests,
-                configuration=configuration,
-                storage_provider=storage_provider,
-                runner_context=runner_context,
-            )
-            for location, objects in invalidated.items():
-                if location in total_invalidated:
-                    total_invalidated[location] = total_invalidated[location] | objects
-                else:
-                    total_invalidated[location] = objects
-            model = ReadOnlyModel(new_model)
+                new_model, invalidated = self.run_analysis(
+                    model=model,
+                    analysis_name=analysis_name,
+                    requests=requests,
+                    configuration=configuration,
+                    storage_provider=storage_provider,
+                    runner_context=runner_context,
+                )
+                for location, objects in invalidated.items():
+                    if location in total_invalidated:
+                        total_invalidated[location] = total_invalidated[location] | objects
+                    else:
+                        total_invalidated[location] = objects
+                model = ReadOnlyModel(new_model)
 
         return new_model, total_invalidated
 
@@ -607,13 +624,16 @@ class Pipeline:
             configuration=configuration.get(analysis_info.analysis, ""),
         )
 
-        diff = model.diff(ReadOnlyModel(new_model))
-        if not diff:
-            # A no-op analysis leaves the model untouched: there is nothing to
-            # persist or invalidate and the epoch must not advance.
-            return new_model, InvalidatedObjects()
-        set_model_result = self._set_model(configuration, storage_provider, diff, new_model)
-        return new_model, set_model_result.invalidated_objects
+        with task(2, "Update model") as progress:
+            progress.advance("Compare models")
+            diff = model.diff(ReadOnlyModel(new_model))
+            if not diff:
+                # A no-op analysis leaves the model untouched: there is nothing to
+                # persist or invalidate and the epoch must not advance.
+                return new_model, InvalidatedObjects()
+            progress.advance("Persist and invalidate")
+            set_model_result = self._set_model(configuration, storage_provider, diff, new_model)
+            return new_model, set_model_result.invalidated_objects
 
     def get_model(
         self,
@@ -656,7 +676,7 @@ class Pipeline:
             configuration, storage_provider, diff
         )
         return storage_provider.set_model(
-            new_model, diff.paths(), custom_invalidated_objects, model_bytes
+            new_model, diff.changed_model_objects(), custom_invalidated_objects, model_bytes
         )
 
     def _compute_custom_invalidation(
@@ -666,44 +686,49 @@ class Pipeline:
         diff: ModelDiff,
     ) -> list[ObjectsToInvalidate]:
         result: list[ObjectsToInvalidate] = []
-        for node in self.walk_pipeline():
-            if not isinstance(node.task, Pipe):
-                continue
+        with task(self.node_count, "Custom invalidation") as progress:
+            for node in self.walk_pipeline():
+                progress.advance(f"Node {node.id}")
+                if not isinstance(node.task, Pipe):
+                    continue
 
-            assert node.savepoint_range is not None
+                assert node.savepoint_range is not None
 
-            # Optimization: since few pipes actually implement advanced
-            # invalidation and it requires querying storage, check that the
-            # method has actually been overridden.
-            if not node.task.has_custom_invalidation():
-                continue
+                # Optimization: since few pipes actually implement advanced
+                # invalidation and it requires querying storage, check that the
+                # method has actually been overridden.
+                if not node.task.has_custom_invalidation():
+                    continue
 
-            # Run the prelimiary check for the pipe
-            if not node.task.requires_custom_invalidation(diff):
-                continue
+                # Run the prelimiary check for the pipe
+                if not node.task.requires_custom_invalidation(diff):
+                    continue
 
-            # Fetch the custom invalidation data from storage
-            configuration_id = node.configuration_id(configuration)
-            invalidation_data = storage_provider.get_custom_invalidation_data(
-                node.id, configuration_id
-            )
-            # If the data returned is empty, it means that:
-            # * The pipe did not return any invalidation data
-            # * The pipe returned it, but it happened to be empty
-            # In both cases it means that the pipe is opting-out of custom invalidation
-            if all(len(x) == 0 for x in invalidation_data):
-                continue
-
-            # Run the pipe's invalidate
-            objects_to_invalidate = node.task.process_custom_invalidation(invalidation_data, diff)
-            # Convert the invalidated objects in a pipeline-friendly format
-            for index, objects in enumerate(objects_to_invalidate):
-                container_decl = node.argument_declarations[index]
-                result.append(
-                    ObjectsToInvalidate(
-                        node.savepoint_range, container_decl.name, configuration_id, objects
-                    )
+                # Fetch the custom invalidation data from storage
+                progress.advance(node.task.name)
+                configuration_id = node.configuration_id(configuration)
+                invalidation_data = storage_provider.get_custom_invalidation_data(
+                    node.id, configuration_id
                 )
+                # If the data returned is empty, it means that:
+                # * The pipe did not return any invalidation data
+                # * The pipe returned it, but it happened to be empty
+                # In both cases it means that the pipe is opting-out of custom invalidation
+                if all(len(x) == 0 for x in invalidation_data):
+                    continue
+
+                # Run the pipe's invalidate
+                objects_to_invalidate = node.task.process_custom_invalidation(
+                    invalidation_data, diff
+                )
+                # Convert the invalidated objects in a pipeline-friendly format
+                for index, objects in enumerate(objects_to_invalidate):
+                    container_decl = node.argument_declarations[index]
+                    result.append(
+                        ObjectsToInvalidate(
+                            node.savepoint_range, container_decl.name, configuration_id, objects
+                        )
+                    )
 
         return result
 
@@ -726,18 +751,18 @@ class Pipeline:
         obj_id_type = get_singleton(ObjectID)  # type: ignore[type-abstract]
         configuration: dict[Pipe | Analysis, str] = {}
         scheduled_tasks: list[ScheduledTask] = []
-        for task in schedule_dict["tasks"]:
-            pipeline_node: PipelineNode = pipeline_nodes[task["node_id"]]
-            dependencies = [scheduled_tasks[i] for i in task["dependencies"]]
+        for schedule_task in schedule_dict["tasks"]:
+            pipeline_node: PipelineNode = pipeline_nodes[schedule_task["node_id"]]
+            dependencies = [scheduled_tasks[i] for i in schedule_task["dependencies"]]
             outgoing = Requests()
             incoming = Requests()
 
-            if task["type"] == "Pipe":
+            if schedule_task["type"] == "Pipe":
                 assert isinstance(pipeline_node.task, Pipe)
-                assert task["name"] == pipeline_node.task.name
+                assert schedule_task["name"] == pipeline_node.task.name
 
-                configuration[pipeline_node.task] = task["dynamic_config"]
-                for index, arg in enumerate(task["args"]):
+                configuration[pipeline_node.task] = schedule_task["dynamic_config"]
+                for index, arg in enumerate(schedule_task["args"]):
                     container_declaration = pipeline_node.bindings[index]
                     assert container_declaration.name == arg["name"]
                     container_kind = container_declaration.container_type.kind
@@ -759,11 +784,11 @@ class Pipeline:
                         dependencies,
                     )
                 )
-            elif task["type"] == "SavePoint":
+            elif schedule_task["type"] == "SavePoint":
                 assert isinstance(pipeline_node.task, SavePoint)
-                assert task["name"] == pipeline_node.task.name
+                assert schedule_task["name"] == pipeline_node.task.name
 
-                for container in task["containers"]:
+                for container in schedule_task["containers"]:
                     container_declaration = container_map[container["name"]]
                     container_kind = container_declaration.container_type.kind
 
@@ -785,6 +810,6 @@ class Pipeline:
                     )
                 )
             else:
-                raise ValueError(f"Unknown task type: \"{task['type']}\"")
+                raise ValueError(f"Unknown task type: \"{schedule_task['type']}\"")
 
         return Schedule(declarations, scheduled_tasks[-1], model, storage_provider)

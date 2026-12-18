@@ -2,6 +2,7 @@
 # This file is distributed under the MIT License. See LICENSE.md for details.
 #
 
+import base64
 import tarfile
 from io import BytesIO
 from pathlib import Path
@@ -23,6 +24,7 @@ from revng.pypeline.task.pipe import Pipe
 from revng.pypeline.task.task import TaskArgumentAccess
 from revng.pypeline.utils.logger import pypeline_logger
 from revng.pypeline.utils.naming import normalize_kwarg_name, normalize_whitespace
+from revng.pypeline.utils.progress import task
 from revng.pypeline.utils.registry import get_registry, get_singleton
 
 
@@ -249,23 +251,24 @@ def build_pipe_command(
         loaded_model.enable_caching()
 
         # Finally, run the pipe
-        object_deps = pipe.run(
-            file_provider=SimpleFileProvider(cast(Path, file_storage)),
-            model=ReadOnlyModel(loaded_model),
-            containers=containers,
-            incoming=incoming,
-            outgoing=outgoing,
-            configuration=configuration,
-        )
+        with task(None, f"Pipe {pipe.name}"):
+            object_deps = pipe.run(
+                file_provider=SimpleFileProvider(cast(Path, file_storage)),
+                model=ReadOnlyModel(loaded_model),
+                containers=containers,
+                incoming=incoming,
+                outgoing=outgoing,
+                configuration=configuration,
+            )
         pypeline_logger.debug_log(f"Pipe run completed, object dependencies: {object_deps}")
 
         # Dump dependencies if the path was specified
         if dependencies is not None:
             dependencies_data = []
             for index, container_dependencies in enumerate(object_deps.dependencies):
-                for container_dependency in container_dependencies:
+                for object_id, (key, mask) in container_dependencies:
                     dependencies_data.append(
-                        (index, container_dependency[0].serialize(), container_dependency[1])
+                        (index, object_id.serialize(), base64.b64encode(key).decode(), mask)
                     )
 
             with tarfile.open(dependencies, mode="w") as tar:

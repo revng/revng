@@ -19,11 +19,27 @@ private:
 
 public:
   ModelDiff() = default;
-  ModelDiff(TupleTreeDiff<model::Binary> Diff) : Diff(Diff) {}
+  explicit ModelDiff(TupleTreeDiff<model::Binary> Diff) :
+    Diff(std::move(Diff)) {}
 
   std::set<revng::pypeline::ModelPath> paths() const { return Diff.paths(); }
 
   size_t size() const { return Diff.Changes.size(); }
+
+  std::vector<revng::ModelObjectDependency> changedModelObjects() const {
+    revng::DependencyCollector Collector;
+    for (const auto &Change : Diff.Changes) {
+      // Add the path of the change
+      Collector.addPath(Change.Path);
+      // In case an element is added to a list, the changes should also have
+      // the element in the list of dependencies.
+      // e.g. Change.Path is `/Function` and a function is added, then there
+      //      should also be the `/Function/0x1000` path of the added function
+      if (auto Element = elementPath(Change))
+        Collector.addPath(*Element);
+    }
+    return Collector.take();
+  }
 
   llvm::SmallVector<char, 0> serialize() const {
     llvm::SmallVector<char, 0> Out;
@@ -188,6 +204,18 @@ public:
     return Result;
   }
 
+  static llvm::Expected<std::vector<revng::ModelObjectDependency>>
+  encodeDependencyPaths(const std::vector<std::string> &Paths) {
+    revng::DependencyCollector Collector;
+    for (const std::string &Path : Paths) {
+      auto Parsed = stringAsPath<model::Binary>(Path);
+      if (not Parsed)
+        return revng::createError("Invalid model dependency path: " + Path);
+      Collector.read(*Parsed);
+    }
+    return Collector.take();
+  }
+
   bool operator==(const Model &Other) const {
     if (this == &Other)
       return true;
@@ -197,7 +225,7 @@ public:
   void enableCaching() { TheModel.enableReferenceCaching(); }
   void disableCaching() { TheModel.disableReferenceCaching(); }
 
-  std::optional<std::string> path() { return Path; }
+  std::optional<std::string> path() const { return Path; }
 
 public:
   TupleTree<model::Binary> &get() { return TheModel; }

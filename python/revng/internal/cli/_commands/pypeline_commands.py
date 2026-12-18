@@ -39,6 +39,7 @@ from revng.pypeline.task.pipe import Pipe
 from revng.pypeline.task.requests import Requests
 from revng.pypeline.task.task import TaskArgumentAccess
 from revng.pypeline.utils.logger import pypeline_logger
+from revng.pypeline.utils.progress import task_iter
 from revng.pypeline.utils.registry import get_singleton
 from revng.support import get_root
 
@@ -93,7 +94,7 @@ def handle_analysis_argument(
             if analysis_name not in pipeline.analyses:
                 raise click.UsageError(f"Analysis {analysis_name} does not exist")
 
-        for analysis_name in analyses_list:
+        for analysis_name in task_iter(analyses_list, lambda x: x, "Run analyses"):
             incoming = Requests()
             for container_decl in pipeline.analyses[analysis_name].bindings:
                 incoming[container_decl] = compute_objects(
@@ -358,7 +359,7 @@ def init(
             if binary is not None:
                 model_raw = yaml.safe_dump(generate_model_with_binaries([binary])).encode()
                 model = model_type.deserialize(model_raw)[0]
-                storage_provider.set_model(model, set(), [])
+                storage_provider.set_model(model, [], [])
 
                 file_entry = FileStorageEntry(binary.name, path=binary.resolve())
                 storage_provider.put_files_in_storage([file_entry])

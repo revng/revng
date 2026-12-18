@@ -10,3 +10,8 @@
 namespace cl = llvm::cl;
 
 cl::OptionCategory MainCategory("Options", "");
+
+cl::opt<bool> ExpensiveChecks("expensive-checks",
+                              cl::desc("Enable expensive consistency checks"),
+                              cl::cat(MainCategory),
+                              cl::init(false));

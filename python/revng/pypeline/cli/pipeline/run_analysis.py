@@ -16,6 +16,7 @@ from revng.pypeline.model import Model, ReadOnlyModel
 from revng.pypeline.object import ObjectSet
 from revng.pypeline.task.task import TaskArgument, TaskArgumentAccess
 from revng.pypeline.utils.logger import pypeline_logger
+from revng.pypeline.utils.progress import task
 from revng.pypeline.utils.registry import get_registry, get_singleton
 
 
@@ -175,12 +176,13 @@ def build_run_analysis_command(
         loaded_model.disable_caching()
 
         # Finally, run the analysis
-        analysis.run(
-            model=loaded_model,
-            containers=containers,
-            incoming=incoming,
-            configuration=configuration,
-        )
+        with task(None, f"Analysis {analysis.name}"):
+            analysis.run(
+                model=loaded_model,
+                containers=containers,
+                incoming=incoming,
+                configuration=configuration,
+            )
         pypeline_logger.debug_log("Analysis run completed")
         # Output the modified model
         output_file.write(loaded_model.serialize())

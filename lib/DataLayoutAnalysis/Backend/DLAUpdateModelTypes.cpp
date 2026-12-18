@@ -30,6 +30,7 @@
 #include "revng/Model/FunctionTags.h"
 #include "revng/Model/IRHelpers.h"
 #include "revng/Support/Assert.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 #include "revng/Support/IRHelpers.h"
 
@@ -700,7 +701,7 @@ bool dla::updateFuncSignatures(const llvm::Module &M,
                                const TypeMapT &TypeMap) {
   if (ModelLog.isEnabled())
     Model->dump("model-before-func-update.yaml");
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(Model->verify());
 
   bool Updated = false;
@@ -734,7 +735,7 @@ bool dla::updateFuncSignatures(const llvm::Module &M,
 
   if (ModelLog.isEnabled())
     Model->dump("model-after-func-update.yaml");
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(Model->verify());
 
   return Updated;

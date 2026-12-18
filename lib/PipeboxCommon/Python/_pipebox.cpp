@@ -11,12 +11,14 @@
 #include "nanobind/stl/string.h"
 #include "nanobind/stl/vector.h"
 
+#include "llvm/Support/Progress.h"
 #include "llvm/Support/Signals.h"
 
 #include "revng/ADT/SetOperations.h"
 #include "revng/PipeboxCommon/Helpers/Python/Casters.h"
 #include "revng/PipeboxCommon/Helpers/Python/Helpers.h"
 #include "revng/PipeboxCommon/Helpers/Python/Registry.h"
+#include "revng/PipeboxCommon/Helpers/Python/Task.h"
 #include "revng/PipeboxCommon/Model.h"
 #include "revng/Support/InitRevng.h"
 
@@ -161,6 +163,18 @@ NB_MODULE(_pipebox, m) {
   };
   m.def("initialize", Initialize);
 
+  // Register the Task class
+  auto TaskBase = importObject("revng.pypeline.utils.progress.Task");
+  nanobind::class_<Task>(m, "Task", TaskBase)
+    .def("__init__", &Task::create, "total_steps"_a, "name"_a = "")
+    .def("name", &Task::name)
+    .def("step_name", &Task::stepName)
+    .def("step_index", &Task::stepIndex)
+    .def("total_steps", &Task::totalSteps)
+    .def("completed", &Task::completed)
+    .def("advance", &Task::advance, "name"_a = "", "single_subtask"_a = false)
+    .def("complete", &Task::complete);
+
   // Register the Buffer class
   nanobind::class_<revng::pypeline::Buffer>(m, "Buffer")
     .def(nanobind::init<>())
@@ -228,6 +242,7 @@ NB_MODULE(_pipebox, m) {
     .def(nanobind::init<>())
     .def("__len__", &ModelDiff::size)
     .def("paths", &ModelDiff::paths)
+    .def("changed_model_objects", &ModelDiff::changedModelObjects)
     .def("serialize", [](ModelDiff &Handle) {
       llvm::SmallVector<char, 0> Buffer = Handle.serialize();
       return nanobind::bytes(Buffer.data(), Buffer.size());
@@ -238,6 +253,13 @@ NB_MODULE(_pipebox, m) {
   nanobind::class_<Model>(m, "Model", ModelBaseClass)
     .def(nanobind::init<>())
     .def_ro_static("identifier", &"revng")
+    .def_static("paths_to_dependencies",
+                [](nanobind::iterable Paths) {
+                  std::vector<std::string> Strings;
+                  for (nanobind::handle Path : Paths)
+                    Strings.push_back(nanobind::cast<std::string>(Path));
+                  return Model::encodeDependencyPaths(Strings);
+                })
     .def_static("model_name", []() { return nanobind::str("revng.yml"); })
     .def_static("mime_type",
                 []() { return nanobind::str("application/x-yaml"); })

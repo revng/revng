@@ -5,12 +5,13 @@
 #include "revng/CliftImportModel/Verify.h"
 #include "revng/CliftPipes/VerifyAgainstModel.h"
 #include "revng/Model/Binary.h"
+#include "revng/Support/CommandLine.h"
 
 namespace {
 
 void verifyImpl(mlir::ModuleOp Module, const model::Binary &Binary) {
-  // If the verify logger is disabled, this pipe does nothing
-  if (not ModelVerifyLogger.isEnabled())
+  // This pipe only runs when expensive checks are enabled.
+  if (not ExpensiveChecks)
     return;
 
   // This pipe reads a lot of the model in order to assert that some properties

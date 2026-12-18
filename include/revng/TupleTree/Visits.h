@@ -229,10 +229,10 @@ template<UpcastablePointerLike RootT, typename Visitor>
 bool callOnPathSteps(Visitor &V,
                      llvm::ArrayRef<TupleTreeKeyWrapper> Path,
                      RootT &M) {
-  auto Dispatcher = [&V, &Path]<TupleSizeCompatible UT>(UT &Upcasted) -> bool {
-    if (Path.empty())
-      return true;
+  if (Path.empty())
+    return true;
 
+  auto Dispatcher = [&V, &Path]<TupleSizeCompatible UT>(UT &Upcasted) -> bool {
     using KindType = std::decay_t<decltype(std::declval<RootT>()->Kind())>;
     return tupletree::detail::polymorphicTupleImpl<UT>(V,
                                                        Path.slice(1),

@@ -7,6 +7,7 @@ bool init_unit_test();
 #include "boost/test/unit_test.hpp"
 
 #include "revng/Model/Binary.h"
+#include "revng/Model/Dependencies.h"
 #include "revng/Model/GlobalVariableBuilder.h"
 #include "revng/Model/Pass/AllPasses.h"
 #include "revng/Model/Processing.h"
@@ -15,7 +16,7 @@ bool init_unit_test();
 #include "revng/Support/YAMLTraits.h"
 #include "revng/TupleTree/DiffError.h"
 #include "revng/TupleTree/Introspection.h"
-#include "revng/TupleTree/Tracking.h"
+#include "revng/TupleTree/TrackingImpl.h"
 #include "revng/TupleTree/TupleTreeDiff.h"
 #include "revng/TupleTree/VisitsImpl.h"
 #include "revng/UnitTestHelpers/UnitTestHelpers.h"
@@ -295,6 +296,55 @@ BOOST_AUTO_TEST_CASE(TestPathAccess) {
 
   Path = "/TypeDefinitions/" + toString(Typedef.key());
   revng_check(getByPath<model::TypeDefinition>(Path, Binary) == &Typedef);
+}
+
+BOOST_AUTO_TEST_CASE(TestPathAssignment) {
+  Binary Binary;
+  auto Set = [&Binary](llvm::StringRef String,
+                       const AllowedTupleTreeTypes<model::Binary> &Value) {
+    auto Path = stringAsPath<model::Binary>(String);
+    BOOST_REQUIRE(Path.has_value());
+    return setByPath(*Path, Binary, Value);
+  };
+
+  BOOST_CHECK(Set("/Version", uint64_t(42)));
+  BOOST_CHECK_EQUAL(Binary.Version(), 42);
+  BOOST_CHECK(not Set("/Version", std::string("wrong type")));
+  BOOST_CHECK_EQUAL(Binary.Version(), 42);
+
+  Function &F = Binary.Functions()[MetaAddress::invalid()];
+  BOOST_CHECK(Set("/Functions/:Invalid/Name", std::string("renamed")));
+  BOOST_CHECK_EQUAL(F.Name(), "renamed");
+
+  Function Replacement(MetaAddress::invalid());
+  Replacement.Name() = "replacement";
+  BOOST_CHECK(Set("/Functions/:Invalid", Replacement));
+  BOOST_CHECK_EQUAL(F.Name(), "replacement");
+
+  auto &&[Typedef, TypedefType] = Binary.makeTypedefDefinition();
+  std::string Prefix = "/TypeDefinitions/" + toString(Typedef.key())
+                       + "/TypedefDefinition::";
+  BOOST_CHECK(Set(Prefix + "Name", std::string("renamed_type")));
+  BOOST_CHECK_EQUAL(Typedef.Name(), "renamed_type");
+
+  // Validate the path before replacing a non-null pointer with a null one.
+  auto Primitive = model::PrimitiveType::make(PrimitiveKind::Unsigned, 8);
+  Typedef.UnderlyingType() = Primitive;
+  BOOST_CHECK(Set(Prefix + "UnderlyingType", model::UpcastableType::empty()));
+  BOOST_CHECK(Typedef.UnderlyingType() == nullptr);
+
+  using FunctionsType = std::decay_t<decltype(Binary.Functions())>;
+  BOOST_CHECK(Set("/Functions", FunctionsType{}));
+  BOOST_CHECK(Binary.Functions().empty());
+  BOOST_CHECK(not Set("/Functions/:Invalid", Replacement));
+  BOOST_CHECK(Binary.Functions().empty());
+
+  // Neither an empty path nor an out-of-range field index selects a value.
+  BOOST_CHECK(not setByPath({}, Binary, uint64_t(0)));
+  TupleTreePath InvalidPath;
+  InvalidPath.push_back(std::tuple_size_v<model::Binary>);
+  BOOST_CHECK(not setByPath(InvalidPath, Binary, uint64_t(0)));
+  BOOST_CHECK_EQUAL(Binary.Version(), 42);
 }
 
 BOOST_AUTO_TEST_CASE(TestCompositeScalar) {
@@ -611,9 +661,44 @@ BOOST_AUTO_TEST_CASE(ModelErrors) {
   llvm::consumeError(std::move(Error));
 }
 
+namespace {
+
+struct ReadFields {
+public:
+  llvm::SmallVector<TupleTreePath> Read;
+  llvm::SmallVector<TupleTreePath> ExactVectors;
+
+public:
+  void read(const TupleTreePath &Path) { Read.push_back(Path); }
+  void exact(const TupleTreePath &Path) { ExactVectors.push_back(Path); }
+
+  void deduplicate() {
+    llvm::sort(Read);
+    Read.erase(std::unique(Read.begin(), Read.end()), Read.end());
+    llvm::sort(ExactVectors);
+    ExactVectors.erase(std::unique(ExactVectors.begin(), ExactVectors.end()),
+                       ExactVectors.end());
+  }
+};
+
+ReadFields collectReadFields(const model::Binary &Binary) {
+  ReadFields Result;
+  revng::Tracking::collect(Binary, Result);
+  Result.deduplicate();
+  return Result;
+}
+
+} // namespace
+
+static_assert(revng::TrackedTupleTree<model::Binary>);
+static_assert(not revng::TrackedTupleTree<int>);
+static_assert(not revng::TrackedTupleTree<std::tuple<int>>);
+static_assert(revng::TrackingCollector<ReadFields>);
+static_assert(not revng::TrackingCollector<int>);
+
 BOOST_AUTO_TEST_CASE(CollectReadFieldsShouldCompile) {
   model::Binary Model;
-  revng::Tracking::collect(Model);
+  collectReadFields(Model);
 }
 
 BOOST_AUTO_TEST_CASE(TrackingResetterShouldCompile) {
@@ -633,7 +718,7 @@ BOOST_AUTO_TEST_CASE(CollectReadFieldsShouldBeEmptyAtFirst) {
   Model.Segments().insert(Segment(MetaAddress));
   revng::Tracking::clearAndResume(Model);
 
-  auto Collected = revng::Tracking::collect(Model);
+  auto Collected = collectReadFields(Model);
   BOOST_TEST(Collected.Read.size() == 0U);
 }
 
@@ -655,7 +740,7 @@ BOOST_AUTO_TEST_CASE(CollectReadFieldsShouldCollectSegments) {
   const auto &ConstModel = Model;
   ConstModel.Segments().at(MetaAddress).StartAddress();
 
-  auto Collected = revng::Tracking::collect(Model);
+  auto Collected = collectReadFields(Model);
   BOOST_TEST(Collected.Read.size() == 1U);
 
   auto Expected = toTupleTreePaths({ "/Segments/0x0:Code_x86_64" });
@@ -670,7 +755,7 @@ BOOST_AUTO_TEST_CASE(CollectReadFieldsShouldCollectNotFoundSegments) {
   const auto &ConstModel = Model;
   ConstModel.Segments().tryGet(MetaAddress);
 
-  auto Collected = revng::Tracking::collect(Model);
+  auto Collected = collectReadFields(Model);
   BOOST_TEST(Collected.Read.size() == 1U);
 
   auto Expected = toTupleTreePaths({ "/Segments/0x0:Code_x86_64" });
@@ -685,7 +770,7 @@ BOOST_AUTO_TEST_CASE(CollectReadFieldsShouldCollectAllSegments) {
   const auto &ConstModel = Model;
   ConstModel.Segments().begin();
 
-  auto Collected = revng::Tracking::collect(Model);
+  auto Collected = collectReadFields(Model);
 
   BOOST_TEST(Collected.Read.size() == 0U);
 
@@ -728,4 +813,107 @@ BOOST_AUTO_TEST_CASE(DiffPathsShouldMentionTheAddedAttribute) {
   std::set<std::string> Paths = diff(Before, After).paths();
   BOOST_TEST(Paths.contains("/Functions/0x1000:Code_arm/Attributes"));
   BOOST_TEST(Paths.contains("/Functions/0x1000:Code_arm/Attributes/NoReturn"));
+}
+
+namespace {
+
+struct DependencyOracle {
+public:
+  ReadFields Paths;
+  revng::DependencyCollector Compact;
+
+public:
+  void read(const TupleTreePath &Path) {
+    Paths.read(Path);
+    Compact.read(Path);
+  }
+  void exact(const TupleTreePath &Path) {
+    Paths.exact(Path);
+    Compact.exact(Path);
+  }
+};
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(CompactDependenciesMatchTrackedPaths) {
+  using namespace revng;
+  model::Binary Binary;
+  Binary.Functions().insert(Function(ARM1000));
+  const auto &Const = Binary;
+  Tracking::clearAndResume(Binary);
+  const auto &F = Const.Functions().at(ARM1000);
+  F.Name();
+  F.Comment();
+  F.Attributes().contains(model::FunctionAttribute::NoReturn);
+  Const.Functions().tryGet(ARM2000);
+  Const.Functions().tryGet(MetaAddress::invalid());
+  Const.Segments().begin();
+
+  DependencyOracle Oracle;
+  Tracking::collect(Binary, Oracle);
+  DependencyCollector Expected;
+  for (const auto &Path : Oracle.Paths.Read)
+    Expected.read(Path);
+  for (const auto &Path : Oracle.Paths.ExactVectors)
+    Expected.read(Path);
+  BOOST_CHECK(Oracle.Compact.take() == Expected.take());
+
+  // Collect clears the current scope; push/pop must not leak inner reads.
+  DependencyCollector Empty;
+  Tracking::collect(Binary, Empty);
+  BOOST_CHECK(Empty.take().empty());
+  Tracking::push(Binary);
+  Const.Functions().at(ARM1000).Comment();
+  Tracking::pop(Binary);
+  Tracking::collect(Binary, Empty);
+  BOOST_CHECK(Empty.take().empty());
+}
+
+BOOST_AUTO_TEST_CASE(CompactObjectDependencyKeysSeparateStructsAndMembership) {
+  using namespace revng;
+  std::vector<std::string> Paths = {
+    "/Functions/0x1000:Code_arm/Name",
+    "/Functions/0x1000:Code_arm/Comment",
+    "/Functions/0x2000:Code_arm/Name",
+    "/Functions/0x1000:Code_arm",
+    "/Functions/0x1000:Code_arm/Attributes/NoReturn",
+    "/Functions/0x1000:Code_arm/CallSitePrototypes/0x2000:Code_arm/Prototype",
+    "/TypeDefinitions/1-StructDefinition/StructDefinition::Name",
+    "/TypeDefinitions/1-StructDefinition/StructDefinition::Size",
+    "/TypeDefinitions/1-StructDefinition/StructDefinition::Fields/0/Name",
+  };
+  std::vector<ModelObjectDependency> Encoded;
+  for (const auto &String : Paths) {
+    auto Path = stringAsPath<model::Binary>(String);
+    BOOST_REQUIRE_MESSAGE(Path.has_value(), String);
+    Encoded.push_back(ModelObjectDependency::fromPath(*Path));
+#ifdef PIPELINE_USE_PATH
+    BOOST_CHECK(stringAsPath<model::Binary>(Encoded.back().Key).has_value());
+#endif
+  }
+  BOOST_CHECK(Encoded[0].Key == Encoded[1].Key);
+  BOOST_CHECK_EQUAL(Encoded[0].Mask & Encoded[1].Mask, 0U);
+  BOOST_CHECK(Encoded[6].Key == Encoded[7].Key);
+  BOOST_CHECK_EQUAL(Encoded[6].Mask & Encoded[7].Mask, 0U);
+  for (size_t I : { 2, 3, 4, 5, 6, 8 })
+    BOOST_CHECK(Encoded[0].Key != Encoded[I].Key);
+  BOOST_CHECK(Encoded[6].Key != Encoded[8].Key);
+}
+
+BOOST_AUTO_TEST_CASE(CompactObjectDependencyKeysPreserveScalarComponents) {
+  using namespace revng;
+  using namespace MetaAddressType;
+  std::set<ObjectDependencyKey> Keys;
+  for (const auto &Address : { MetaAddress(0x1000, Code_arm),
+                               MetaAddress(0x2000, Code_arm),
+                               MetaAddress(0x1000, Code_arm_thumb),
+                               MetaAddress(0x1000, Code_arm, 1),
+                               MetaAddress(0x1000, Code_arm, 0, 1),
+                               MetaAddress::invalid() }) {
+    TupleTreePath Path;
+    Path.push_back(size_t(TupleLikeTraits<model::Binary>::Fields::Functions));
+    Path.push_back(Address);
+    auto Encoded = ModelObjectDependency::fromPath(Path);
+    BOOST_CHECK(Keys.insert(Encoded.Key).second);
+  }
 }

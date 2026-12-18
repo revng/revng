@@ -15,7 +15,8 @@ from .model import Model, ModelDiff
 from .object import Kind, ObjectID
 from .storage.storage_provider import StorageProviderFactory
 from .task.pipe import Pipe
-from .utils.registry import get_registry, get_singleton, register_all_subclasses
+from .utils.progress import Task
+from .utils.registry import Singleton, get_registry, get_singleton, register_all_subclasses
 
 
 def initialize_pypeline() -> None:
@@ -31,10 +32,11 @@ def initialize_pypeline() -> None:
     register_all_subclasses(Pipe, use_name=True)
     register_all_subclasses(Container, use_name=True)
     register_all_subclasses(Compression, use_name=True)
-    register_all_subclasses(Model, singleton=True)
-    register_all_subclasses(ModelDiff, singleton=True)
-    register_all_subclasses(Kind, singleton=True)
-    register_all_subclasses(ObjectID, singleton=True)
+    register_all_subclasses(Model, singleton=Singleton.YES)
+    register_all_subclasses(ModelDiff, singleton=Singleton.YES)
+    register_all_subclasses(Kind, singleton=Singleton.YES)
+    register_all_subclasses(ObjectID, singleton=Singleton.YES)
+    register_all_subclasses(Task, singleton=Singleton.FALLBACK_TO_BASE)
     kind_type = get_singleton(Kind)  # type: ignore[type-abstract]
     kind_type._init_type()
 

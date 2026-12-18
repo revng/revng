@@ -13,6 +13,7 @@
 #include "llvm/ADT/STLExtras.h"
 
 #include "revng/DataLayoutAnalysis/DLATypeSystem.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 
 #include "DLAStep.h"
@@ -25,7 +26,7 @@ using GraphNodeT = LTSN *;
 using NonPointerFilterT = EdgeFilteredGraph<GraphNodeT, isNotPointerEdge>;
 
 bool ComputeNonInterferingComponents::runOnTypeSystem(LayoutTypeSystem &TS) {
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   bool Changed = false;
@@ -234,7 +235,7 @@ bool ComputeNonInterferingComponents::runOnTypeSystem(LayoutTypeSystem &TS) {
     }
   }
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyDAG());
 
   return Changed;

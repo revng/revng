@@ -53,6 +53,7 @@ public:
       Instance.runOnFunction(Function);
     }
 
+    T2.complete();
     T1.advance("epilogue");
     return { ODH.takeDependencies(), {} };
   }

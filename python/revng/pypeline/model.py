@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Annotated, Optional, Self, Set
 
 from .object import Kind, ObjectID, ObjectSet
@@ -13,6 +14,8 @@ from .utils.registry import get_singleton
 
 ModelPath = Annotated[str, "A string that represents a path in the model tree."]
 ModelPathSet = Set[ModelPath]
+ModelObjectDependency = tuple[bytes, int]
+Dependencies = list[ModelObjectDependency]
 
 
 class ModelDiff(ABC):
@@ -23,6 +26,10 @@ class ModelDiff(ABC):
     @abstractmethod
     def paths(self) -> ModelPathSet:
         raise NotImplementedError()
+
+    def changed_model_objects(self) -> Dependencies:
+        model_type = get_singleton(Model)  # type: ignore[type-abstract]
+        return model_type.paths_to_dependencies(self.paths())
 
     @abstractmethod
     def serialize(self) -> bytes:
@@ -52,6 +59,16 @@ class Model(ABC):
 
     # String identifying the model class
     identifier: str
+
+    @classmethod
+    @abstractmethod
+    def paths_to_dependencies(cls, paths: Iterable[ModelPath]) -> Dependencies:
+        """
+        Encode explicit reads. Schema-free models use one bit per full path.
+        Models with compact native tracking override this with the same encoder
+        used by their tracked reads and diffs.
+        """
+        raise NotImplementedError()
 
     @abstractmethod
     def diff(self, other: Self) -> ModelDiff:
@@ -246,6 +263,9 @@ class ReadOnlyModel[M: Model]:
 
     def clone(self) -> M:
         return self._context.clone()
+
+    def paths_to_dependencies(self, paths: Iterable[ModelPath]) -> Dependencies:
+        return self._context.paths_to_dependencies(paths)
 
     def children(self, obj: ObjectID, kind: Kind) -> ObjectSet:
         return ObjectSet(kind, self._context.children(obj, kind))
