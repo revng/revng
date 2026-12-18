@@ -66,10 +66,10 @@ template<typename ReturnT, typename L, UpcastablePointerLike P, size_t I = 0>
 ReturnT upcast(P &&Upcastable, const L &Callable, ReturnT &&IfNull) {
   using pointee = std::remove_reference_t<decltype(*Upcastable)>;
   using concrete_types = concrete_types_traits_t<pointee>;
-  auto *Pointer = &*Upcastable;
-  if (Pointer == nullptr)
+  if (Upcastable == nullptr)
     return std::forward<ReturnT>(IfNull);
 
+  auto *Pointer = &*Upcastable;
   if constexpr (I < std::tuple_size_v<concrete_types>) {
     using type = std::tuple_element_t<I, concrete_types>;
     if (auto *Upcasted = llvm::dyn_cast<type>(Pointer)) {
