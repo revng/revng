@@ -14,6 +14,7 @@ extern "C" {
 #include <fstream>
 
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Mutex.h"
 #include "llvm/Support/Progress.h"
@@ -127,12 +128,12 @@ private:
                  llvm::StringRef Category,
                  llvm::StringRef Phase) {
     Output << "{";
-    Output << "\"name\": \"" << Name.str() << "\", ";
+    Output << "\"name\": " << llvm::json::Value(Name) << ", ";
     Output << "\"cat\": \"" << Category.str() << "\", ";
     Output << "\"ph\": \"" << Phase.str() << "\", ";
     Output << "\"ts\": " << getTimestamp() << ", ";
     Output << "\"pid\": " << getpid() << ", ";
-    Output << "\"tid\": " << getpid();
+    Output << "\"tid\": " << llvm::get_threadid();
     Output << "}";
     if (EmitTrailingComma)
       Output << ",";
@@ -322,8 +323,8 @@ public:
     struct winsize Winsize {};
     // TODO: it might not be stderr
     int Result = ioctl(fileno(stderr), TIOCGWINSZ, &Winsize);
-    revng_assert(Result != -1);
-    TerminalSize = Winsize.ws_col;
+    if (Result != -1 and Winsize.ws_col > 3)
+      TerminalSize = Winsize.ws_col;
 #endif
 
     revng_assert(Stack.Tasks.size() == StartTimes.size());
@@ -336,9 +337,10 @@ public:
       return std::max<int64_t>(0, T->stepIndex());
     };
 
-    if (Stack.Tasks[LastIndex]->completed()) {
+    llvm::Task *LastTask = Stack.Tasks[LastIndex];
+    if (LastTask->completed()) {
       Advancements[LastIndex] = 1.0;
-    } else if (Stack.Tasks[LastIndex]->totalSteps()) {
+    } else if (LastTask->totalSteps() and *LastTask->totalSteps() != 0) {
       float Index = StepIndex(Stack.Tasks[LastIndex]);
       Advancements[LastIndex] = Index / *Stack.Tasks[LastIndex]->totalSteps();
     }
