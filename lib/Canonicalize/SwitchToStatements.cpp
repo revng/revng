@@ -1082,6 +1082,86 @@ private:
     return Picked;
   }
 
+  /// \return true if \p Call is emitted after a memory read that it may
+  ///         overwrite, so that emitting it inline would reorder the two
+  ///
+  /// \p Call is assumed to have side effects and at most one use. A call with
+  /// no use is a statement of its own already, and one with several uses is
+  /// picked before we get here.
+  bool isEmittedAfterAReadItMayClobber(Instruction *Call) {
+    // A call with several uses has already been picked by the caller, so here
+    // it has at most one.
+    revng_assert(Call->getNumUses() <= 1);
+
+    if (Call->use_empty())
+      return false;
+
+    auto *EmissionPoint = dyn_cast<Instruction>(Call->user_back());
+
+    // A user that is not an instruction, or one in another block, is treated
+    // as a hazard outright. For the second that is deliberately conservative:
+    // it picks the call even where inlining it there would have been safe.
+    //
+    // Within a block, "nothing in between may alias the call" is enough,
+    // because the call and its use each run exactly once, so only their order
+    // is at stake. Across blocks two more things can go wrong, and neither
+    // has anything to do with aliasing:
+    //
+    // - the call may not run at all, when the use's block is reached only
+    //   under a condition. Emitted there, it is skipped on every other path;
+    // - the call may run many times, when the use's block is in a loop the
+    //   call is not in. Emitted there, it runs once per iteration.
+    //
+    // Dominance does not help with either: SSA already guarantees that the
+    // call's block dominates the use's, and that only says the call has run
+    // by the time the use is reached, not that it ran exactly once. Neither
+    // does the absence of PHI nodes, which this pass may assume: a call
+    // defined before a loop and used inside it is loop invariant, so no PHI
+    // is needed for the second case, and none is needed for the first.
+    //
+    // Emitting the call at a use in another block is safe only when all three
+    // of these hold:
+    //
+    // 1. nothing on any path from the call to the use may alias it. That is a
+    //    walk over the paths between two blocks, not the walk of a single
+    //    span that this function does below;
+    // 2. the use's block post-dominates the call's block, so the call cannot
+    //    be skipped. This one is nearly free: the pass already builds a
+    //    PostDominatorTree for the availability analysis;
+    // 3. no back edge lies between the two, so the call cannot run more than
+    //    once. This needs LoopInfo, which the pass does not build today.
+    //
+    // Only calls for which all three hold are picked unnecessarily here. On
+    // real lifted code the first is the one most likely to fail, because
+    // alias analysis rarely proves independence between opaque pointers into
+    // the same address space, so implementing all three would probably buy
+    // back few variables. Measure before building them.
+    if (EmissionPoint == nullptr
+        or EmissionPoint->getParent() != Call->getParent())
+      return true;
+
+    // Walk what lies between the two, rather than the whole block. Within a
+    // block a use always follows its definition, so this reaches
+    // EmissionPoint and stops. The use itself is left out: it consumes the
+    // call's result, so it is evaluated after the call whatever the order.
+    auto Between = llvm::make_range(std::next(Call->getIterator()),
+                                    EmissionPoint->getIterator());
+
+    for (Instruction &Other : Between) {
+      if (not mayReadMemory(&Other))
+        continue;
+
+      if (isModSet(AA->getModRefInfo(Call, &Other))) {
+        revng_log(Log,
+                  "Call may clobber the earlier emitted read: "
+                    << dumpToString(&Other, *MST));
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   RecursiveCoroutine<void>
   pickInstructionForMemoryRead(Instruction *I, Instruction *MemoryRead) {
     revng_log(Log, "PickFrom I: " << dumpToString(I, *MST));
@@ -1104,6 +1184,23 @@ private:
     // more than a single use, we have to pick I for preserving semantic.
     if (mayHaveSideEffects(MemoryRead) and I->getNumUses() > 1) {
       revng_log(Log, "I may have side effects, and has many uses");
+      pick(I);
+      rc_return;
+    }
+
+    // A MemoryRead with side effects that is not picked is emitted where its
+    // only use is, not where it sits in the IR. Everything in between that it
+    // may overwrite is then read before it runs, which reorders the two with
+    // respect to the original program.
+    //
+    // Reads that end up beside it in the same expression are the same hazard
+    // in a different guise: C does not specify the order in which the operands
+    // of an expression are evaluated, so such a read may be evaluated before
+    // the call. Picking the call pins it to its own statement and settles
+    // both.
+    if (I == MemoryRead and mayHaveSideEffects(MemoryRead)
+        and isEmittedAfterAReadItMayClobber(MemoryRead)) {
+      revng_log(Log, "I may overwrite a read that is emitted before it");
       pick(I);
       rc_return;
     }
