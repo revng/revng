@@ -105,7 +105,13 @@ class RecompilableArchiveArtifact(Artifact):
                 tar.extractall(path=temp_dir)
 
             c_file = Path(temp_dir) / "decompiled/functions.c"
-            args = ["-E", "-DDISABLE_ATTRIBUTES", "-DDISABLE_FLOAT16", "-DIS_PYCPARSER"]
+            args = [
+                "-E",
+                "-DDISABLE_ATTRIBUTES",
+                "-DDISABLE_FLOAT16",
+                "-DIS_PYCPARSER",
+                "-D__extension__=",
+            ]
             for executable in ("cpp", "clang-cpp", "gcc", "clang"):
                 if shutil.which(executable) is not None:
                     processed_text = pycparser.preprocess_file(c_file, executable, args)
