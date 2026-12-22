@@ -61,18 +61,63 @@ getByPath(const TupleTreePath &Path, RootT &M) {
 //
 // setByPath
 //
+namespace tupletree::detail {
+
+template<typename RootT>
+class SetByPathVisitor {
+private:
+  uint64_t Remaining = 0;
+  using ValueType = AllowedTupleTreeTypes<RootT>;
+  const ValueType &Value;
+
+public:
+  bool Success = false;
+
+  SetByPathVisitor(uint64_t PathSteps, const ValueType &Value) :
+    Remaining(PathSteps), Value(Value) {}
+
+  template<typename T>
+  void visit(T &Element) {
+    if (Remaining != 0)
+      return;
+
+    if (const auto *ActualValue = std::get_if<T>(&Value)) {
+      Element = *ActualValue;
+      Success = true;
+    }
+  }
+
+  template<typename, size_t, typename T>
+  void visitTupleElement(T &Element) {
+    Remaining -= 1;
+    visit(Element);
+  }
+
+  template<TraitedTupleLike, size_t, typename Kind, typename T>
+  void visitPolymorphicElement(Kind, T &Element) {
+    Remaining -= 2;
+    visit(Element);
+  }
+
+  template<typename, typename KeyT, typename T>
+  void visitContainerElement(KeyT, T &Element) {
+    Remaining -= 1;
+    if constexpr (StrictSpecializationOf<T, UpcastablePointer>)
+      visit(*Element);
+    else
+      visit(Element);
+  }
+};
+
+} // namespace tupletree::detail
+
 template<typename RootT>
 bool setByPath(const TupleTreePath &Path,
                RootT &M,
                const AllowedTupleTreeTypes<RootT> &Value) {
-  auto Visitor = [&Path, &M]<typename T>(const T &ActualValue) {
-    T *ValueInM = getByPath<T>(Path, M);
-    if (ValueInM == nullptr)
-      return false;
-    *ValueInM = ActualValue;
-    return true;
-  };
-  return std::visit(Visitor, Value);
+  tupletree::detail::SetByPathVisitor<RootT> Visitor(Path.size(), Value);
+  callOnPathSteps(Visitor, Path.toArrayRef(), M);
+  return Visitor.Success;
 }
 
 //

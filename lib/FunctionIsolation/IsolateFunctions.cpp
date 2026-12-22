@@ -43,6 +43,7 @@
 #include "revng/Model/FunctionTags.h"
 #include "revng/Model/NameBuilder.h"
 #include "revng/Model/Register.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 #include "revng/Support/EmitAbort.h"
 #include "revng/Support/IRBuilder.h"
@@ -737,7 +738,7 @@ void Isolate::splitIsolatedFunctionsToOutput() {
 
     auto IsolatedModule = Cloner.cloneModule(*Function);
     // Check that running globaldce on the isolated module does nothing
-    if (VerifyLog.isEnabled()) {
+    if (ExpensiveChecks) {
       llvm::StringSet GlobalNames;
       for (GlobalValue &GV : IsolatedModule->global_values()) {
         if (GV.hasName())

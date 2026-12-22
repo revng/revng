@@ -46,6 +46,9 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-rtti")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-exceptions")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fvisibility-inlines-hidden")
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# Uncomment the following line to make tracked accesses to tuple tree fields
+# report the accessed field, which helps debugging the tracking mechanism
 # set(TUPLE_TREE_GENERATOR_EMIT_TRACKING_DEBUG ON)
 
 if(${TUPLE_TREE_GENERATOR_EMIT_TRACKING_DEBUG})

@@ -16,7 +16,9 @@
    so these transformations need to be SQL-only.
    If not then it's ok to drop data from the following tables:
    * `objects`
+   * `objects_in_savepoint_range`
+   * `model_paths`
    * `dependencies`
    * `custom_dependencies`
-4. Usually you want to drop all three tables, they are inter-dependent so the
+4. Usually you want to drop all these tables, they are inter-dependent so the
    data from one missing usually leads to corrupted data on the other

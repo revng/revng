@@ -57,12 +57,12 @@ def storage_provider(request, model) -> Generator[StorageProvider, None, None]:
     provider: StorageProvider
     if request.param == "memory":
         provider = InMemoryStorageProvider()
-        provider.set_model(model, set(), [])
+        provider.set_model(model, [], [])
         yield provider
     elif request.param == "local":
         with NamedTemporaryFile() as f, TemporaryDirectory() as d:
             provider = LocalStorageProvider(":memory:", Path(f.name), Path(d), "")
-            provider.set_model(model, set(), [])
+            provider.set_model(model, [], [])
             yield provider
     else:
         raise ValueError()
@@ -183,7 +183,8 @@ def test_savepoint_prerequisites_for(storage_provider) -> None:
         requests=Requests(
             {
                 child: ObjectSet(
-                    MyKind.CHILD, {MyObjectID(MyKind.CHILD, "one"), MyObjectID(MyKind.CHILD, "two")}
+                    MyKind.CHILD,
+                    {MyObjectID(MyKind.CHILD, "one"), MyObjectID(MyKind.CHILD, "two")},
                 )
             }
         ),
@@ -404,7 +405,7 @@ def test_invalidation(model, storage_provider):
         )
     ) == set(expected_output)
 
-    storage_provider.set_model(storage_provider.get_model()[0], {"/two"}, [])
+    storage_provider.set_model(storage_provider.get_model()[0], [(b"/two", 1)], [])
 
     assert set(
         storage_provider.has(
@@ -418,7 +419,7 @@ def test_invalidation(model, storage_provider):
     ) == set(expected_output)
 
     # Change something we depend on
-    storage_provider.set_model(storage_provider.get_model()[0], {"/one"}, [])
+    storage_provider.set_model(storage_provider.get_model()[0], [(b"/one", 1)], [])
 
     assert not list(
         storage_provider.has(
@@ -440,7 +441,7 @@ def test_analysis(model, storage_provider):
 
     model["/test/test"] = "test"
     model["/test/test2"] = "test2"
-    storage_provider.set_model(model, set(), [])
+    storage_provider.set_model(model, [], [])
 
     object_one = MyObjectID(MyKind.CHILD, "one")
     expected_output = ObjectSet(MyKind.CHILD, {object_one})
@@ -662,7 +663,7 @@ def test_storage_invalidation(storage_provider: StorageProvider):
                     0,
                     SavePointsRange(save_start, save_end),
                     configuration_id,
-                    [(container_id, object_id, path)],
+                    [(container_id, object_id, (path.encode(), 1))],
                     [],
                 )
             ],
@@ -671,7 +672,7 @@ def test_storage_invalidation(storage_provider: StorageProvider):
 
     # Check basic invalidation
     add_object(0, 4, root, "/root")
-    result = storage_provider.set_model(storage_provider.get_model()[0], {"/root"}, [])
+    result = storage_provider.set_model(storage_provider.get_model()[0], [(b"/root", 1)], [])
     assert result.invalidated_objects == {
         ContainerLocation(0, container_id, configuration_id): {root}
     }
@@ -680,7 +681,7 @@ def test_storage_invalidation(storage_provider: StorageProvider):
     storage_provider.prune_objects()
     add_object(0, 4, root, "/root")
     add_object(2, 4, function1, "/function1")
-    result = storage_provider.set_model(storage_provider.get_model()[0], {"/root"}, [])
+    result = storage_provider.set_model(storage_provider.get_model()[0], [(b"/root", 1)], [])
     assert result.invalidated_objects == {
         ContainerLocation(0, container_id, configuration_id): {root},
         ContainerLocation(2, container_id, configuration_id): {function1},
@@ -692,7 +693,7 @@ def test_storage_invalidation(storage_provider: StorageProvider):
     add_object(2, 4, function1, "/function1")
     add_object(2, 4, function2, "/function2")
     add_object(3, 3, root, "/root")
-    result = storage_provider.set_model(storage_provider.get_model()[0], {"/function1"}, [])
+    result = storage_provider.set_model(storage_provider.get_model()[0], [(b"/function1", 1)], [])
     assert result.invalidated_objects == {
         ContainerLocation(2, container_id, configuration_id): {function1},
         ContainerLocation(3, container_id, configuration_id): {root},
@@ -715,7 +716,7 @@ def test_disk_model_change_targeted_invalidation():
         model_path.write_bytes(baseline.serialize())
 
         provider = LocalStorageProvider(":memory:", model_path, Path(d), "")
-        provider.set_model(baseline, set(), [])
+        provider.set_model(baseline, [], [])
 
         # Nothing changed on disk yet
         assert not provider.unprocessed_model_changes()[0]
@@ -727,7 +728,7 @@ def test_disk_model_change_targeted_invalidation():
                         0,
                         SavePointsRange(0, 0),
                         configuration_id,
-                        [(container_id, object_id, path)],
+                        [(container_id, object_id, (path.encode(), 1))],
                         [],
                     )
                 ],
@@ -752,7 +753,7 @@ def test_disk_model_change_targeted_invalidation():
         assert diff.paths() == {"/one"}
 
         # Applying the change purges only the object that depended on "/one"
-        result = provider.set_model(changed, diff.paths(), [])
+        result = provider.set_model(changed, diff.changed_model_objects(), [])
         assert result.invalidated_objects == {
             ContainerLocation(0, container_id, configuration_id): {obj_one}
         }
@@ -779,7 +780,7 @@ def test_external_model_change_preserves_on_disk_bytes():
         model_path.write_bytes(baseline.serialize())
 
         provider = LocalStorageProvider(":memory:", model_path, Path(d), "")
-        provider.set_model(baseline, set(), [])
+        provider.set_model(baseline, [], [])
         # Record the baseline before editing so the change is detected below.
         assert not provider.unprocessed_model_changes()[0]
 
@@ -790,7 +791,7 @@ def test_external_model_change_preserves_on_disk_bytes():
                         0,
                         SavePointsRange(0, 0),
                         configuration_id,
-                        [(container_id, object_id, path)],
+                        [(container_id, object_id, (path.encode(), 1))],
                         [],
                     )
                 ],
@@ -816,7 +817,7 @@ def test_external_model_change_preserves_on_disk_bytes():
 
         # Reconciling an external change purges only the object that depended on
         # "/one", exactly like a normal set_model...
-        result = provider.set_model(changed, diff.paths(), [], model_bytes)
+        result = provider.set_model(changed, diff.changed_model_objects(), [], model_bytes)
         assert result.invalidated_objects == {
             ContainerLocation(0, container_id, configuration_id): {obj_one}
         }
@@ -877,3 +878,67 @@ def test_custom_invalidation(model, storage_provider: StorageProvider):
     location = ContainerLocation(1, root_decl.name, begin_configuration_id)
     assert {location} == set(invalidated.keys())
     assert invalidated[location] == {MyObjectID.root()}
+
+
+def test_dependency_masks():
+    """Coalesce in/across batches without losing another owner's disjoint bits."""
+    key = bytes(range(16))
+    one = MyObjectID(MyKind.CHILD, "one")
+    two = MyObjectID(MyKind.CHILD, "two")
+    location = ContainerLocation(1, "a", "")
+    other_configuration = ContainerLocation(1, "a", "other")
+    with NamedTemporaryFile() as f, TemporaryDirectory() as d:
+        for provider in [
+            InMemoryStorageProvider(),
+            LocalStorageProvider(":memory:", Path(f.name), Path(d), ""),
+        ]:
+            model = DictModel()
+            provider.set_model(model, [], [])
+
+            def put(reads, configuration=""):
+                provider.add_objects(
+                    [PipeDependencies(0, SavePointsRange(1, 1), configuration, reads, [])],
+                    {},
+                )
+
+            # Two bits in one batch, one more in a second batch, plus a no-op repeat.
+            put([("a", one, (key, 1)), ("a", one, (key, 2)), ("a", two, (key, 8))])
+            put([("a", one, (key, 4)), ("a", one, (key, 1))])
+            put([("a", one, (key, 16))], "other")
+            provider.add_objects(
+                [], {location: {one: b"one", two: b"two"}, other_configuration: {one: b"other"}}
+            )
+            if isinstance(provider, LocalStorageProvider):
+                db = provider._connection
+                assert (
+                    db.execute("SELECT count(*) FROM objects_in_savepoint_range").fetchone()[0] == 3
+                )
+                assert sorted(row[0] for row in db.execute("SELECT mask FROM dependencies")) == [
+                    7,
+                    8,
+                    16,
+                ]
+                assert (
+                    db.execute("SELECT typeof(key) FROM model_paths LIMIT 1").fetchone()[0]
+                    == "blob"
+                )
+                assert db.execute("SELECT count(*) FROM model_paths").fetchone()[0] == 1
+
+            assert provider.set_model(model, [(key, 32)], []).invalidated_objects == {}
+            assert provider.set_model(model, [(key, 4)], []).invalidated_objects == {
+                location: {one}
+            }
+            # Removing the first owner's rows must leave the other owner's mask intact.
+            assert provider.set_model(model, [(key, 8)], []).invalidated_objects == {
+                location: {two}
+            }
+            assert provider.set_model(model, [(key, 16)], []).invalidated_objects == {
+                other_configuration: {one}
+            }
+            if isinstance(provider, LocalStorageProvider):
+                assert db.execute("SELECT count(*) FROM dependencies").fetchone()[0] == 0
+                assert (
+                    db.execute("SELECT count(*) FROM objects_in_savepoint_range").fetchone()[0] == 0
+                )
+                provider.prune_objects()
+                assert db.execute("SELECT count(*) FROM model_paths").fetchone()[0] == 0

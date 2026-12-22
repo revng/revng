@@ -8,13 +8,41 @@
 
 add_custom_target(analyses)
 
+# Parse the common LLVM and standard-library headers once for all libraries.
+# Keep project headers out of the PCH so edits to them retain their existing
+# incremental-build dependencies.
+if(NOT CMAKE_DISABLE_PRECOMPILE_HEADERS)
+  file(
+    GENERATE
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/PrecompiledHeaders.cpp"
+    CONTENT "")
+  add_library(revngPrecompiledHeaders OBJECT
+              "${CMAKE_CURRENT_BINARY_DIR}/PrecompiledHeaders.cpp")
+  target_precompile_headers(
+    revngPrecompiledHeaders
+    PRIVATE
+    <llvm/IR/Instructions.h>
+    <llvm/Support/CommandLine.h>
+    <llvm/Support/FormatVariadic.h>
+    <llvm/Support/YAMLTraits.h>
+    <map>
+    <set>
+    <variant>)
+endif()
+
 macro(revng_add_analyses_library_internal NAME)
   revng_add_analyses_library("${NAME}" revng ${ARGN})
   add_dependencies(analyses "${NAME}")
+  if(TARGET revngPrecompiledHeaders)
+    target_precompile_headers("${NAME}" REUSE_FROM revngPrecompiledHeaders)
+  endif()
 endmacro()
 
 macro(revng_add_library_internal NAME TYPE)
   revng_add_library("${NAME}" "${TYPE}" revng ${ARGN})
+  if(TARGET revngPrecompiledHeaders)
+    target_precompile_headers("${NAME}" REUSE_FROM revngPrecompiledHeaders)
+  endif()
 endmacro()
 
 add_subdirectory(ABI)

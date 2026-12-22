@@ -18,6 +18,7 @@
 #include "revng/Model/Binary.h"
 #include "revng/Model/TypeDefinition.h"
 #include "revng/Support/Assert.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 
 #include "DLAMakeModelTypes.h"
@@ -326,7 +327,7 @@ static void logEntry(const LayoutTypeSystem &TS,
   if (ModelLog.isEnabled())
     Model->dump("model-before-dla.yaml");
 
-  if (VerifyLog.isEnabled()) {
+  if (ExpensiveChecks) {
     revng_assert(Model->verify(true));
     revng_assert(TS.verifyPointerDAG() and TS.verifyDAG()
                  and TS.verifyUnions());
@@ -335,7 +336,7 @@ static void logEntry(const LayoutTypeSystem &TS,
 
 static void logExit(const LayoutTypeSystem &TS,
                     TupleTree<model::Binary> &Model) {
-  if (VerifyLog.isEnabled()) {
+  if (ExpensiveChecks) {
     revng_assert(TS.verifyPointerDAG() and TS.verifyDAG()
                  and TS.verifyUnions());
     revng_assert(Model->verify(true));

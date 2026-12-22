@@ -4,8 +4,14 @@
 # This file is distributed under the MIT License. See LICENSE.md for details.
 #
 
+import subprocess
 import sys
+import tarfile
+from base64 import b64encode
 from collections.abc import Buffer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import IO, cast
 
 import yaml
 
@@ -25,6 +31,7 @@ from revng.pypeline.task.pipe import Pipe
 from revng.pypeline.task.requests import Requests
 from revng.pypeline.task.savepoint import SavePoint
 from revng.pypeline.task.task import TaskArgument, TaskArgumentAccess
+from revng.pypeline.utils.progress import Task
 from revng.pypeline.utils.registry import get_registry, get_singleton
 
 
@@ -39,7 +46,7 @@ def check_names(ext):
     ]
 
     # Check that the classes in the registry all came from the ext module
-    for type_ in (Analysis, Container, Kind, ModelDiff, Model, ObjectID, Pipe):
+    for type_ in (Analysis, Container, Kind, ModelDiff, Model, ObjectID, Pipe, Task):
         registry = get_registry(type_)
         for key, value in registry.items():
             if key == "dummy-pipe":
@@ -205,13 +212,75 @@ def check_simple_pipeline():
     assert "foo.so" in yaml_model["ImportedLibraries"]
 
 
+def check_dependencies(ext, libraries: list[str], runner: str):
+    model = ext.Model()
+    paths = ["/Architecture", "/DefaultABI"]
+    expected = ext.Model.paths_to_dependencies(paths)
+    assert len(expected) == 1
+    assert expected[0][1].bit_count() == 2
+    assert ext.Model.paths_to_dependencies(["/Functions/:Invalid"])[0][1] == 1
+    root = ext.ObjectID.root()
+    pipe = ext.CreateEntryPipe("")
+    result = pipe.run(
+        object(),
+        ReadOnlyModel(model),
+        [ext.RootStringContainer()],
+        [ObjectSet(root.kind())],
+        [ObjectSet.from_list([root])],
+        "",
+    )
+    assert result.dependencies == [[(root, expected[0])]]
+
+    # Both sides of a collection insertion/removal use the same encoder,
+    # including the element membership path.
+    raw = yaml.safe_load(bytes(model.serialize()))
+    raw["ImportedLibraries"] = ["a.so"]
+    changed = ext.Model.deserialize(yaml.safe_dump(raw).encode())[0]
+    for diff in [model.diff(changed), changed.diff(model)]:
+        assert diff.changed_model_objects() == ext.Model.paths_to_dependencies(diff.paths())
+        assert any("a.so" in path for path in diff.paths())
+
+    # Check an independent process and the standalone C++ YAML writer against
+    # the in-process caster and collector, including binary keys.
+    with TemporaryDirectory() as directory:
+        directory_path = Path(directory)
+        model_path = directory_path / "model.yml"
+        model_path.write_bytes(bytes(model.serialize()))
+        (directory_path / "outputs").mkdir()
+        dependencies = directory_path / "dependencies.tar"
+        subprocess.run(
+            [
+                runner,
+                *[f"-load={Path(lib).resolve()!s}" for lib in libraries],
+                "--dependencies",
+                str(dependencies),
+                "--objects",
+                "container",
+                "/binary",
+                "CreateEntryPipe",
+                str(model_path),
+                str(directory_path / "outputs/container.tar"),
+            ],
+            check=True,
+        )
+        with tarfile.open(dependencies) as tar:
+            rows = yaml.safe_load(cast(IO[bytes], tar.extractfile("dependencies.yml")))
+        assert rows == [[0, root.serialize(), b64encode(expected[0][0]).decode(), expected[0][1]]]
+        loaded = RunnerContext()._pipe_load_results(
+            directory_path, pipe, [ext.RootStringContainer()]
+        )
+        assert loaded.dependencies == result.dependencies
+
+
 def main():
-    ext, _ = import_pipebox(sys.argv[1:])
+    library, runner = sys.argv[1:]
+    ext, _ = import_pipebox([library])
     ext.initialize(set(), [])
     initialize_pypeline()
     check_names(ext)
     check_pipeline()
     check_simple_pipeline()
+    check_dependencies(ext, [library], runner)
 
 
 if __name__ == "__main__":

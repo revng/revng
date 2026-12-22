@@ -15,6 +15,7 @@
 #include "revng/Model/IRHelpers.h"
 #include "revng/Model/Segment.h"
 #include "revng/Support/Assert.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 #include "revng/Support/IRHelpers.h"
 
@@ -332,7 +333,7 @@ bool TSBuilder::createInterproceduralTypes(llvm::Module &M,
     TS.addEqualityLink(SegmentNode, SegmentGlobalNode);
   }
 
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(TS.verifyConsistency());
   return TS.getNumLayouts() != 0;
 }

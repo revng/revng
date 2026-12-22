@@ -20,6 +20,7 @@ from revng.pypeline.task.savepoint import SavePoint
 from revng.pypeline.task.task import TaskArgumentAccess
 from revng.pypeline.utils import PypelineException
 from revng.pypeline.utils.logger import pypeline_logger
+from revng.pypeline.utils.progress import task, task_iter
 
 from .scheduled_task import PipeScheduledTask, SavepointScheduledTask, ScheduledTask
 
@@ -104,14 +105,16 @@ class Schedule:
         return graph
 
     def run(self, runner_context: RunnerContext = RunnerContext()) -> ContainerSet:
-        for task in self.tasks:
-            if isinstance(task.node.task, Pipe):
+        for schedule_task in task_iter(
+            self.tasks, lambda x: x.node.task.name, "Check pipe preconditions"
+        ):
+            if isinstance(schedule_task.node.task, Pipe):
                 try:
-                    task.node.task.check_precondition(self.model)
+                    schedule_task.node.task.check_precondition(self.model)
                 # TODO: eventually the pipe will raise `PypelineException` directly
                 except RuntimeError as e:
                     raise PypelineException(
-                        f"Preconditions were not met for pipe {task.node.task.name}: {e}"
+                        f"Preconditions were not met for pipe {schedule_task.node.task.name}: {e}"
                     )
 
         # Notify the tasks which containers are going to be discardable
@@ -126,34 +129,40 @@ class Schedule:
 
         ready: ScheduledTask | None = self._pick_task()
 
-        while ready is not None:
-            pypeline_logger.debug_log(f"Running {ready.node.task.name}")
+        with task(len(self.tasks), "Run pipeline") as progress:
+            while ready is not None:
+                if isinstance(ready.node.task, Pipe):
+                    progress.advance(f"Pipe {ready.node.task.name}")
+                else:
+                    progress.advance(f"Savepoint {ready.node.task.name}")
 
-            ready.run(working_containers, runner_context)
+                pypeline_logger.debug_log(f"Running {ready.node.task.name}")
 
-            for declaration, container in sorted(
-                working_containers.items(), key=lambda item: item[0].name
-            ):
-                pypeline_logger.debug_log(f"  {declaration.name}: {str(container.objects())}")
+                ready.run(working_containers, runner_context)
 
-            ready = self._pick_task()
+                for declaration, container in sorted(
+                    working_containers.items(), key=lambda item: item[0].name
+                ):
+                    pypeline_logger.debug_log(f"  {declaration.name}: {str(container.objects())}")
+
+                ready = self._pick_task()
 
         return working_containers
 
     def _pick_task(self) -> Optional[ScheduledTask]:
         # TODO: use a graph
-        for task in self.tasks:
-            if task.completed:
+        for schedule_task in self.tasks:
+            if schedule_task.completed:
                 continue
 
             ready = True
-            for dependency in task.dependencies:
+            for dependency in schedule_task.dependencies:
                 if not dependency.completed:
                     ready = False
                     break
 
             if ready:
-                return task
+                return schedule_task
 
         return None
 
@@ -165,19 +174,19 @@ class Schedule:
             containers.append({"name": container.name, "type": container.container_type.__name__})
 
         toposorter: TopologicalSorter[ScheduledTask] = TopologicalSorter()
-        for task in self.tasks:
-            toposorter.add(task, *task.dependencies)
+        for schedule_task in self.tasks:
+            toposorter.add(schedule_task, *schedule_task.dependencies)
 
         tasks: list[Any] = []
         visited_tasks: list[ScheduledTask] = []
-        for task in toposorter.static_order():
-            if isinstance(task.node.task, Pipe):
-                pipe: Pipe = task.node.task
+        for schedule_task in toposorter.static_order():
+            if isinstance(schedule_task.node.task, Pipe):
+                pipe: Pipe = schedule_task.node.task
 
                 args = []
-                for declaration in task.node.bindings:
-                    incoming = [x.serialize() for x in task.incoming.get(declaration)]
-                    outgoing = [x.serialize() for x in task.outgoing.get(declaration)]
+                for declaration in schedule_task.node.bindings:
+                    incoming = [x.serialize() for x in schedule_task.incoming.get(declaration)]
+                    outgoing = [x.serialize() for x in schedule_task.outgoing.get(declaration)]
                     args.append(
                         {"name": declaration.name, "incoming": incoming, "outgoing": outgoing}
                     )
@@ -185,47 +194,53 @@ class Schedule:
                 tasks.append(
                     {
                         "type": "Pipe",
-                        "node_id": task.node.id,
+                        "node_id": schedule_task.node.id,
                         "name": pipe.name,
-                        "dependencies": [visited_tasks.index(t) for t in task.dependencies],
+                        "dependencies": [
+                            visited_tasks.index(t) for t in schedule_task.dependencies
+                        ],
                         "static_config": pipe.static_configuration,
-                        "dynamic_config": task.configuration.get(pipe, ""),
+                        "dynamic_config": schedule_task.configuration.get(pipe, ""),
                         "args": args,
                     }
                 )
-            elif isinstance(task.node.task, SavePoint):
-                savepoint = task.node.task
+            elif isinstance(schedule_task.node.task, SavePoint):
+                savepoint = schedule_task.node.task
 
                 sp_containers = []
                 for declaration in self.declarations:
-                    incoming = [x.serialize() for x in task.incoming.get(declaration)]
-                    outgoing = [x.serialize() for x in task.outgoing.get(declaration)]
+                    incoming = [x.serialize() for x in schedule_task.incoming.get(declaration)]
+                    outgoing = [x.serialize() for x in schedule_task.outgoing.get(declaration)]
                     if len(incoming) == 0 and len(outgoing) == 0:
                         continue
 
                     sp_containers.append(
                         {
                             "name": declaration.name,
-                            "configuration_hash": task.node.configuration_id(task.configuration),
+                            "configuration_hash": schedule_task.node.configuration_id(
+                                schedule_task.configuration
+                            ),
                             "incoming": incoming,
                             "outgoing": outgoing,
                         }
                     )
 
-                assert task.node.savepoint_range is not None
+                assert schedule_task.node.savepoint_range is not None
                 tasks.append(
                     {
                         "type": "SavePoint",
-                        "node_id": task.node.id,
-                        "dependencies": [visited_tasks.index(t) for t in task.dependencies],
+                        "node_id": schedule_task.node.id,
+                        "dependencies": [
+                            visited_tasks.index(t) for t in schedule_task.dependencies
+                        ],
                         "name": savepoint.name,
-                        "id": task.node.savepoint_range.start,
+                        "id": schedule_task.node.savepoint_range.start,
                         "containers": sp_containers,
                     }
                 )
             else:
-                raise ValueError(f"Unknown task: {type(task.node.task).__name__}")
-            visited_tasks.append(task)
+                raise ValueError(f"Unknown task: {type(schedule_task.node.task).__name__}")
+            visited_tasks.append(schedule_task)
 
         return yaml.safe_dump({"containers": containers, "tasks": tasks})
 
@@ -284,20 +299,20 @@ class Schedule:
         """
 
         sorter: TopologicalSorter[ScheduledTask] = TopologicalSorter()
-        for task in self.tasks:
-            sorter.add(task, *task.dependencies)
+        for schedule_task in self.tasks:
+            sorter.add(schedule_task, *schedule_task.dependencies)
 
         pipes_dependencies: dict[ScheduledTask, list[PipeScheduledTask]] = {}
-        for task in sorter.static_order():
+        for schedule_task in sorter.static_order():
             pipe_dependencies = []
-            for task_dependency in task.dependencies:
+            for task_dependency in schedule_task.dependencies:
                 if isinstance(task_dependency, PipeScheduledTask):
                     pipe_dependencies.append(task_dependency)
                     pipe_dependencies.extend(pipes_dependencies[task_dependency])
 
-            if isinstance(task, PipeScheduledTask):
-                pipes_dependencies[task] = pipe_dependencies
-            elif isinstance(task, SavepointScheduledTask):
-                task.dependant_pipes = pipe_dependencies
+            if isinstance(schedule_task, PipeScheduledTask):
+                pipes_dependencies[schedule_task] = pipe_dependencies
+            elif isinstance(schedule_task, SavepointScheduledTask):
+                schedule_task.dependant_pipes = pipe_dependencies
             else:
                 raise ValueError

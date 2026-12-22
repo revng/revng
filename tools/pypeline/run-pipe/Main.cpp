@@ -2,6 +2,7 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include "llvm/Support/Base64.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/PluginLoader.h"
 #include "llvm/Support/YAMLTraits.h"
@@ -61,8 +62,10 @@ serializeDependencies(const revng::pypeline::ObjectDependencies &Dependencies,
   for (size_t Index = 0; Index < Dependencies.size(); Index++) {
     for (const auto &Entry : Dependencies[Index]) {
       std::string SerializedObject = std::get<0>(Entry).serialize();
+      const auto &Dependency = std::get<1>(Entry);
       OS << "- [" << Index << ", \"" << llvm::yaml::escape(SerializedObject)
-         << "\", \"" << llvm::yaml::escape(std::get<1>(Entry)) << "\"]\n";
+         << "\", \"" << llvm::encodeBase64(Dependency.Key) << "\", "
+         << Dependency.Mask << "]\n";
       Written = true;
     }
   }

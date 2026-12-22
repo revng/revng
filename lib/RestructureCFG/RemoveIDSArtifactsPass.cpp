@@ -20,6 +20,7 @@
 #include "revng/RestructureCFG/ScopeGraphGraphTraits.h"
 #include "revng/RestructureCFG/ScopeGraphUtils.h"
 #include "revng/Support/Assert.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
 #include "revng/Support/IRHelpers.h"
 
@@ -326,7 +327,7 @@ bool removeIDSArtifacts(Function &F) {
   revng_log(Log, "Running RemoveIDSArtifacts on " << F.getName());
   LoggerIndent Indent{ Log };
 
-  if (VerifyLog.isEnabled()) {
+  if (ExpensiveChecks) {
     for (BasicBlock &BB : F)
       revng_assert(BB.phis().empty(), "RemoveIDSArtifacts expects no PHINodes");
   }
@@ -420,7 +421,7 @@ bool removeIDSArtifacts(Function &F) {
   // The whole point of retargeting the `scope_closer`s rather than cutting them
   // is that the exit stays the only one, so it is worth checking when
   // verification is on
-  if (VerifyLog.isEnabled())
+  if (ExpensiveChecks)
     revng_assert(getSingleScopeGraphExit(F) == SingleExit);
 
   return true;

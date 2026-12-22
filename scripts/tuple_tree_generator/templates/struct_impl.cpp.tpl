@@ -178,6 +178,14 @@ std::string /*= struct | fullname =*/::toString() const {
   return Buffer;
 }
 
+/** if upcastable **/
+template
+void llvm::yaml::yamlize(llvm::yaml::IO &io, UpcastablePointer</*= struct | user_fullname =*/> &Val, bool, llvm::yaml::EmptyContext &Ctx);
+/** else **/
+template
+void llvm::yaml::yamlize(llvm::yaml::IO &io, /*= struct | user_fullname =*/ &Val, bool, llvm::yaml::EmptyContext &Ctx);
+/** endif **/
+
 /** if struct.name == root_type **/
 
 template void
@@ -187,9 +195,6 @@ TupleTree</*= base_namespace =*/::/*= root_type =*/>::visitImpl(typename TupleTr
 template
 void TupleTree</*= base_namespace =*/::/*= root_type =*/>::visitImpl(typename TupleTreeVisitor</*= base_namespace =*/::/*= root_type =*/>::VisitorBase &Pre,
                                          typename TupleTreeVisitor</*= base_namespace =*/::/*= root_type =*/>::VisitorBase &Post);
-
-template
-void llvm::yaml::yamlize(llvm::yaml::IO &io, /*= base_namespace =*/::/*= root_type =*/ &Val, bool, llvm::yaml::EmptyContext &Ctx);
 
 template
 void llvm::yaml::yamlize(llvm::yaml::IO &io, TupleTreeDiff</*= base_namespace =*/::/*= root_type =*/> &Val, bool, llvm::yaml::EmptyContext &Ctx);
@@ -218,9 +223,6 @@ bool TupleTree</*= base_namespace =*/::/*= root_type =*/>::verifyReferences(bool
 /** endif **/
 
 /**- if emit_tracking **/
-
-template
-ReadFields revng::Tracking::collect(const /*= base_namespace =*/::/*= struct.name =*/ &LHS);
 
 template
 void revng::Tracking::clearAndResume(const /*= base_namespace =*/::/*= struct.name =*/ &LHS);

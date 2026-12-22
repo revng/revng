@@ -52,7 +52,7 @@ inline llvm::Error isDebugLocationInvalid(const llvm::DebugLoc &DebugLocation) {
     return revng::createError("The scope component has an empty name.");
 
   // This check is kind of expensive, we might want it hidden away behind
-  // `if (VerifyLog.isEnabled())` in the general case because of how unlikely
+  // `if (ExpensiveChecks)` in the general case because of how unlikely
   // it is to ever trigger.
   if (not pipeline::locationFromString(revng::ranks::Instruction,
                                        Serialized.str()))

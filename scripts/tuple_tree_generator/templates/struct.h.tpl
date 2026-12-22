@@ -31,7 +31,6 @@ namespace revng {
 struct TrackingImpl;
 }
 
-struct ReadFields;
 /**- endif **/
 
 /*= struct.doc | docstring -=*/

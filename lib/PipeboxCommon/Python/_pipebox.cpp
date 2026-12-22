@@ -11,12 +11,14 @@
 #include "nanobind/stl/string.h"
 #include "nanobind/stl/vector.h"
 
+#include "llvm/Support/Progress.h"
 #include "llvm/Support/Signals.h"
 
 #include "revng/ADT/SetOperations.h"
 #include "revng/PipeboxCommon/Helpers/Python/Casters.h"
 #include "revng/PipeboxCommon/Helpers/Python/Helpers.h"
 #include "revng/PipeboxCommon/Helpers/Python/Registry.h"
+#include "revng/PipeboxCommon/Helpers/Python/Task.h"
 #include "revng/PipeboxCommon/Model.h"
 #include "revng/Support/InitRevng.h"
 
@@ -102,6 +104,21 @@ deserializeModel(llvm::ArrayRef<uint8_t> Input,
                             + llvm::toString(MaybeModel2.takeError()));
 }
 
+static llvm::Expected<std::vector<revng::ModelObjectDependency>>
+modelPathsToDependencies(nanobind::iterable StringPaths) {
+  std::vector<TupleTreePath> Paths;
+  for (nanobind::handle StringPath : StringPaths) {
+    llvm::StringRef StringPathRef = nanobind::cast<llvm::StringRef>(StringPath);
+    auto Parsed = stringAsPath<model::Binary>(StringPathRef);
+    if (not Parsed)
+      return revng::createError("Invalid model dependency "
+                                "path: "
+                                + StringPathRef);
+    Paths.push_back(*Parsed);
+  }
+  return revng::ModelObjectDependency::fromPaths(Paths);
+};
+
 NB_MODULE(_pipebox, m) {
   using namespace nanobind::literals;
   using namespace revng::pypeline::helpers::python;
@@ -160,6 +177,18 @@ NB_MODULE(_pipebox, m) {
       signal(SigNumber, Handler);
   };
   m.def("initialize", Initialize);
+
+  // Register the Task class
+  auto TaskBase = importObject("revng.pypeline.utils.progress.Task");
+  nanobind::class_<Task>(m, "Task", TaskBase)
+    .def("__init__", &Task::create, "total_steps"_a, "name"_a = "")
+    .def("name", &Task::name)
+    .def("step_name", &Task::stepName)
+    .def("step_index", &Task::stepIndex)
+    .def("total_steps", &Task::totalSteps)
+    .def("completed", &Task::completed)
+    .def("advance", &Task::advance, "name"_a = "", "single_subtask"_a = false)
+    .def("complete", &Task::complete);
 
   // Register the Buffer class
   nanobind::class_<revng::pypeline::Buffer>(m, "Buffer")
@@ -228,6 +257,7 @@ NB_MODULE(_pipebox, m) {
     .def(nanobind::init<>())
     .def("__len__", &ModelDiff::size)
     .def("paths", &ModelDiff::paths)
+    .def("changed_model_objects", &ModelDiff::changedModelObjects)
     .def("serialize", [](ModelDiff &Handle) {
       llvm::SmallVector<char, 0> Buffer = Handle.serialize();
       return nanobind::bytes(Buffer.data(), Buffer.size());
@@ -238,6 +268,7 @@ NB_MODULE(_pipebox, m) {
   nanobind::class_<Model>(m, "Model", ModelBaseClass)
     .def(nanobind::init<>())
     .def_ro_static("identifier", &"revng")
+    .def_static("paths_to_dependencies", &modelPathsToDependencies)
     .def_static("model_name", []() { return nanobind::str("revng.yml"); })
     .def_static("mime_type",
                 []() { return nanobind::str("application/x-yaml"); })

@@ -46,19 +46,18 @@ public:
   /// tracking to the specified ObjectID
   void commit(const ObjectID &Object, size_t ArgumentIndex) {
     revng_assert(ArgumentIndex < Dependencies.size());
-    std::vector<std::string> ReadPaths = getReadPaths();
-    for (std::string &Path : ReadPaths)
-      Dependencies[ArgumentIndex].push_back({ Object, Path });
+    for (auto &Dependency : collectDependencies())
+      Dependencies[ArgumentIndex].push_back({ Object, std::move(Dependency) });
   }
 
   /// Given the ArgumentIndex-th container, add all the read paths obtained by
   /// tracking to all the requested Outgoing objects
   void commitAllFor(size_t ArgumentIndex) {
     revng_assert(ArgumentIndex < Dependencies.size());
-    std::vector<std::string> ReadPaths = getReadPaths();
+    auto ReadDependencies = collectDependencies();
     for (const ObjectID *Object : Outgoing[ArgumentIndex])
-      for (std::string &Path : ReadPaths)
-        Dependencies[ArgumentIndex].push_back({ *Object, Path });
+      for (const auto &Dependency : ReadDependencies)
+        Dependencies[ArgumentIndex].push_back({ *Object, Dependency });
   }
 
   /// In the special-case that a single ObjectID is requested, add all the read
@@ -92,7 +91,7 @@ private:
   private:
     ObjectDependenciesHelper &ODH;
     const ObjectID &Object;
-    size_t ArgumentIndex;
+    size_t ArgumentIndex = 0;
 
   public:
     Committer(ObjectDependenciesHelper &ODH,
@@ -120,14 +119,8 @@ public:
   }
 
 private:
-  std::vector<std::string> getReadPaths() {
-    std::vector<std::string> Result;
-    ReadFields ReadFieldsStruct = revng::Tracking::collect(Binary);
-    for (const TupleTreePath &Path : ReadFieldsStruct.Read)
-      Result.push_back(*pathAsString<model::Binary>(Path));
-    for (const TupleTreePath &Path : ReadFieldsStruct.ExactVectors)
-      Result.push_back(*pathAsString<model::Binary>(Path));
-    return Result;
+  std::vector<revng::ModelObjectDependency> collectDependencies() {
+    return revng::ModelObjectDependency::fromBinary(Binary);
   }
 };
 

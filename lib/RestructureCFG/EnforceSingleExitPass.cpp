@@ -10,6 +10,7 @@
 #include "revng/RestructureCFG/EnforceSingleExitPass.h"
 #include "revng/RestructureCFG/ScopeGraphGraphTraits.h"
 #include "revng/RestructureCFG/ScopeGraphUtils.h"
+#include "revng/Support/CommandLine.h"
 #include "revng/Support/GraphAlgorithms.h"
 #include "revng/Support/IRBuilder.h"
 #include "revng/Support/IRHelpers.h"
@@ -191,7 +192,7 @@ bool EnforceSingleExitPass::runOnFunction(llvm::Function &F) {
 
   // We verify that the `ScopeGraph` has not blocks disconnected from the
   // entry block
-  if (VerifyLog.isEnabled()) {
+  if (ExpensiveChecks) {
     revng_assert(not hasUnreachableBlocks(&F));
   }
 
