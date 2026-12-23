@@ -32,8 +32,8 @@ module attributes {clift.module} {
     // The stack-frame local gets its struct type inlined.
     //
     // INLINE:      struct _PACKED _SIZE(8) frame {
-    // INLINE-NEXT:   int32_t a _STARTS_AT(0);
-    // INLINE-NEXT:   int32_t b _STARTS_AT(4);
+    // INLINE-NEXT:   int32_t a;
+    // INLINE-NEXT:   int32_t b;
     // INLINE-NEXT: } frame_var;
     %frame = clift.local : !frame attributes {
       handle = "/stack-frame-variable/0x1000:Code_x86_64",
