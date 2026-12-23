@@ -3,6 +3,7 @@
 canonicalize/switch-composed-selector.S
 canonicalize/switch-disjoint-ranges.S
 canonicalize/switch-jump-table.S
+canonicalize/switch-masked-index.S
 canonicalize/switch-shared-targets.S
 clift/attributes/c-attribute-list.mlir
 clift/attributes/c-dialect.mlir

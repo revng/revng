@@ -387,6 +387,42 @@ BOOST_AUTO_TEST_CASE(TestBindingWithPoisonResult) {
                                          APInt(64, 0)));
 }
 
+BOOST_AUTO_TEST_CASE(TestBoundedHighBitMask) {
+  checkAdvancedValueInfo(R"LLVM(
+    %x = load i64, ptr @rdi
+    %masked = and i64 %x, -4096
+    %in_range = icmp ule i64 %masked, 20480
+    br i1 %in_range, label %dispatch, label %exit
+  dispatch:
+    store i64 %masked, ptr @pc
+    br label %exit
+  exit:
+    ret void
+  )LLVM",
+                         { { "masked",
+                             { aI64(0),
+                               aI64(4096),
+                               aI64(8192),
+                               aI64(12288),
+                               aI64(16384),
+                               aI64(20480) } } });
+
+  // The range can be small even when the mask is wider than 64 bits.
+  checkAdvancedValueInfo(R"LLVM(
+    %x = load i128, ptr @rdi
+    %masked = and i128 %x, -4096
+    %in_range = icmp ule i128 %masked, 8192
+    br i1 %in_range, label %dispatch, label %exit
+  dispatch:
+    %result = trunc i128 %masked to i64
+    store i64 %result, ptr @pc
+    br label %exit
+  exit:
+    ret void
+  )LLVM",
+                         { { "result", { aI64(0), aI64(4096), aI64(8192) } } });
+}
+
 BOOST_AUTO_TEST_CASE(TestConstant) {
 
   checkAdvancedValueInfo(R"LLVM(

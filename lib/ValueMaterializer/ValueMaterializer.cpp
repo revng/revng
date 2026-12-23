@@ -74,16 +74,15 @@ void ValueMaterializer::computeOracleConstraints() {
 
 constexpr unsigned MaxBitmaskPopulationForEnumeration = 16;
 
-/// Check if \p V is an `and` with a bit mask and, if less than 16
-/// bits are set, enumerates all the possible values it can
-/// assume. This can lead up to 2^MaxBitmaskPopulationForEnumeration
-/// values.
-static std::optional<ConstantRangeSet> subMaskRange(llvm::Value *V) {
+/// Refine an AND's range by enumerating the smaller of its known range and
+/// all sub-masks. Keep the existing range if both would be too expensive.
+static std::optional<ConstantRangeSet>
+subMaskRange(const DataFlowGraph::Node &Node) {
   using namespace llvm;
   using namespace llvm::PatternMatch;
 
   const APInt *Mask = nullptr;
-  if (not match(V, m_And(m_Value(), m_APInt(Mask))))
+  if (not match(Node.Value, m_And(m_Value(), m_APInt(Mask))))
     return std::nullopt;
 
   // A low-bits mask has no gaps in its sub-masks, so LazyValueInfo's single
@@ -91,13 +90,35 @@ static std::optional<ConstantRangeSet> subMaskRange(llvm::Value *V) {
   if (Mask->isMask())
     return std::nullopt;
 
-  // Bail out if enumerating the sub-masks would be too expensive; the coarser
-  // range is kept in that case.
   unsigned BitWidth = Mask->getBitWidth();
-  if (BitWidth > 64
-      or Mask->countPopulation() > MaxBitmaskPopulationForEnumeration) {
-    return std::nullopt;
+  unsigned Population = Mask->countPopulation();
+  uint64_t Limit = uint64_t(1) << MaxBitmaskPopulationForEnumeration;
+  bool CanEnumerateMask = BitWidth <= 64
+                          and Population <= MaxBitmaskPopulationForEnumeration;
+  if (Node.OracleRange.has_value()) {
+    const ConstantRangeSet &Range = *Node.OracleRange;
+    if (Range.size().ule(Limit)
+        and (not CanEnumerateMask
+             or Range.size().ult(uint64_t(1) << Population))) {
+      // Use the existing input cost estimate, which also sees bounds through
+      // intervening operations. For (X << 2) & -8 with X in [0, 8), evaluating
+      // eight inputs is cheaper than scanning the result interval [0, 25).
+      // Preserve that bounded source instead of starting at the masked value.
+      if (Range.size().uge(Node.SizeLowerBound))
+        return std::nullopt;
+
+      // For example, (X & -4096) <= 20480 admits only six values, although
+      // the mask itself has far too many sub-masks to enumerate.
+      APIntVector Values;
+      for (const APInt &Value : Range)
+        if ((Value & ~*Mask).isZero())
+          Values.push_back(Value);
+      return ConstantRangeSet::fromValues(BitWidth, std::move(Values));
+    }
   }
+
+  if (not CanEnumerateMask)
+    return std::nullopt;
 
   // Enumerate the sub-masks of Mask, from Mask itself down to zero, each as a
   // singleton set. The step `SubMask = (SubMask - 1) & MaskValue` walks to the
@@ -163,15 +184,6 @@ void ValueMaterializer::applyOracleResultsToDataFlowGraph() {
       V->dump();
       revng_abort("Unexpected value type");
     }
-
-    // Refine the range of `and X, Mask` nodes with the exact set of values they
-    // can produce (the sub-masks of Mask).
-    if (auto MaskRange = subMaskRange(V)) {
-      if (Node->OracleRange.has_value())
-        Node->OracleRange = Node->OracleRange->intersectWith(*MaskRange);
-      else
-        Node->OracleRange = std::move(MaskRange);
-    }
   }
 }
 
@@ -219,6 +231,15 @@ void ValueMaterializer::computeSizeLowerBound() {
             Node->SizeLowerBound = *Product;
         }
       }
+    }
+
+    // Refine the range of `and X, Mask` nodes with the exact set of values they
+    // can produce (the sub-masks of Mask).
+    if (auto MaskRange = subMaskRange(*Node)) {
+      if (Node->OracleRange.has_value())
+        Node->OracleRange = Node->OracleRange->intersectWith(*MaskRange);
+      else
+        Node->OracleRange = std::move(MaskRange);
     }
 
     // SizeLowerBound cannot exceed the size of the OracleRange
