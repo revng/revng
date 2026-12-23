@@ -4,6 +4,7 @@
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/IR/ConstantRange.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/PatternMatch.h"
@@ -18,6 +19,7 @@ using namespace llvm::PatternMatch;
 namespace {
 
 /// Expose boolean predicates in packed flags and recover narrow signed tests.
+/// Express comparisons of high-bit masks on the unmasked operand.
 /// Distribute zero comparisons over ORs, move shifted masks onto their sources,
 /// and turn sign-bit tests into signed comparisons at the corresponding width.
 class SimplifyComparisonsWrapperPass : public FunctionPass {
@@ -44,10 +46,59 @@ public:
   bool run(Function &F);
 
 private:
+  static bool simplifyMaskedComparison(ICmpInst &Comparison);
   bool distributeOrComparison(ICmpInst &Comparison);
   static bool canonicalizeShiftedMask(ICmpInst &Comparison);
   static bool simplifySignBitComparison(ICmpInst &Comparison);
 };
+
+/// Clearing a low-bit prefix rounds X down to a power-of-two boundary.
+/// Round both endpoints of the comparison's satisfying interval up instead:
+///
+///     (X & -4) < 5  ->  X < 8
+///     (X & -2) > 5  ->  X >= 6
+///
+/// ConstantRange handles signed ordering and full/empty intervals as well.
+/// Only fold single-use masks: when the masked value is also a switch index,
+/// moving its guard to X can expand each case into many unmasked values.
+bool ComparisonSimplifier::simplifyMaskedComparison(ICmpInst &C) {
+  auto Predicate = C.getPredicate();
+  if (not C.isRelational() or not C.getOperand(0)->getType()->isIntegerTy())
+    return false;
+
+  Value *Source = nullptr;
+  const APInt *Mask = nullptr;
+  const APInt *Bound = nullptr;
+  if (not match(C.getOperand(0),
+                m_OneUse(m_And(m_Value(Source), m_APInt(Mask))))
+      or not match(C.getOperand(1), m_APInt(Bound))) {
+    return false;
+  }
+
+  APInt LowMask = ~*Mask;
+  if (not LowMask.isMask())
+    return false;
+
+  auto Region = ConstantRange::makeExactICmpRegion(Predicate, *Bound);
+  APInt Lower = (Region.getLower() + LowMask) & *Mask;
+  APInt Upper = (Region.getUpper() + LowMask) & *Mask;
+  if (Lower == Upper) {
+    // The rounded interval is full or empty. Its endpoint is a possible
+    // masked value, so the original region tells us which one it is.
+    bool Result = Region.contains(Lower);
+    C.replaceAllUsesWith(ConstantInt::get(C.getType(), Result));
+    C.eraseFromParent();
+    return true;
+  }
+
+  APInt NewBound;
+  if (not ConstantRange(Lower, Upper).getEquivalentICmp(Predicate, NewBound))
+    return false;
+  C.setPredicate(Predicate);
+  C.setOperand(0, Source);
+  C.setOperand(1, ConstantInt::get(Source->getType(), NewBound));
+  return true;
+}
 
 /// Expose the individual predicates hidden by a zero comparison on an `or`:
 ///
@@ -235,6 +286,11 @@ bool ComparisonSimplifier::run(Function &F) {
   while (not WorkList.empty()) {
     ICmpInst *Comparison = WorkList.pop_back_val();
     // Assume canonical operand order: constants are on the right.
+    if (simplifyMaskedComparison(*Comparison)) {
+      Changed = true;
+      continue;
+    }
+
     if (not Comparison->isEquality()
         or not match(Comparison->getOperand(1), m_ZeroInt())) {
       continue;

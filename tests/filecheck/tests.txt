@@ -501,6 +501,7 @@ llvm-passes/remove-extractvalues.ll
 llvm-passes/remove-ids-artifacts.ll
 llvm-passes/scope-graph-dumper.ll
 llvm-passes/select-scope.ll
+llvm-passes/simplify-comparisons-masks.ll
 llvm-passes/simplify-comparisons.ll
 llvm-passes/slim-down-helpers-module.ll
 llvm-passes/split-exponential-dataflow.ll
