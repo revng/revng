@@ -31,6 +31,7 @@
 #include "revng/BasicAnalyses/ShrinkInstructionOperandsPass.h"
 #include "revng/FunctionCallIdentification/FunctionCallIdentification.h"
 #include "revng/Model/ABI/Definition.h"
+#include "revng/SimplifyComparisons/SimplifyComparisons.h"
 #include "revng/Support/FunctionCallMarker.h"
 #include "revng/Support/GlobalToLocalPromoter.h"
 #include "revng/Support/IRBuilder.h"
@@ -714,6 +715,9 @@ SummaryCallsBuilder RootAnalyzer::optimize(llvm::Function *OptimizedFunction,
     // Specifically it turns icmp that have been shrank to 32-bit by
     // TypeShrinking back to 64-bits.
     FPM.addPass(TypeShrinking::TypeShrinkingPass());
+
+    // Expose comparisons after shrinking before querying their ranges.
+    FPM.addPass(revng::SimplifyComparisonsPass());
 
     // It is important to run EarlyCSE after TypeShrinking to factor trunc
     // instructions and have more accurate constraints.

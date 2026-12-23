@@ -9,7 +9,7 @@
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/Pass.h"
 
-#include "revng/Canonicalize/SimplifyComparisons.h"
+#include "revng/SimplifyComparisons/SimplifyComparisons.h"
 #include "revng/Support/IRBuilder.h"
 
 using namespace llvm;
