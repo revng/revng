@@ -3,6 +3,7 @@
 //
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/DebugInfo/DWARF/DWARFUnit.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/Progress.h"
 
@@ -728,14 +729,70 @@ DwarfToModelConverter::resolveType(const DWARFDie &Die,
     } break;
 
     case llvm::dwarf::DW_TAG_pointer_type: {
-      auto MaybeByteSize = Die.find(DW_AT_byte_size);
-      if (not MaybeByteSize) {
-        // TODO: force architecture pointer size
-        reportIgnoredDie(Die, "Pointer has no size");
+      // The size of a pointer can be stated in three places, in decreasing
+      // order of specificity:
+      //
+      // 1. `DW_AT_byte_size` on the pointer itself. GCC emits it, clang does
+      //    not.
+      // 2. The address size of the compilation unit the DIE belongs to. DWARF
+      //    says that is the size of a pointer when the attribute is missing,
+      //    and it is what clang relies on. LLVM reads it the same way:
+      //    `getTypeSizeImpl` in `DWARFDie.cpp` answers the unit's pointer
+      //    size for `DW_TAG_pointer_type` without looking at
+      //    `DW_AT_byte_size` at all.
+      // 3. The architecture of the model we are importing into.
+      //
+      // Without the last two, every prototype mentioning a pointer is
+      // dropped, names included, when importing debug info produced by clang.
+      std::optional<uint64_t> FromDie;
+      if (auto MaybeByteSize = Die.find(DW_AT_byte_size)) {
+        FromDie = MaybeByteSize->getAsUnsignedConstant();
+        if (not FromDie) {
+          reportIgnoredDie(Die, "Pointer size is not a constant");
+          rc_return model::UpcastableType::empty();
+        }
+      }
+
+      std::optional<uint64_t> FromUnit;
+      if (const DWARFUnit *Unit = Die.getDwarfUnit())
+        if (uint8_t AddressSize = Unit->getAddressByteSize())
+          FromUnit = AddressSize;
+
+      auto Arch = Model->Architecture();
+      uint64_t FromModel = model::Architecture::getPointerSize(Arch);
+      uint64_t PointerSize = FromDie.value_or(FromUnit.value_or(FromModel));
+
+      // The two DWARF sources have to agree: a pointer whose size contradicts
+      // the address size of its own compilation unit means we are misreading
+      // one of them.
+      if (FromDie and FromUnit) {
+        revng_assert(*FromDie == *FromUnit,
+                     "DW_AT_byte_size contradicts the address size of the "
+                     "compilation unit");
+      }
+
+      // Disagreeing with the architecture is not necessarily our mistake. An
+      // x32 binary has 4 byte pointers while its architecture is `x86_64`,
+      // whose pointer size is 8, and a 32 bit compilation unit can be linked
+      // into a 64 bit image. DWARF is the more specific of the two, so prefer
+      // it and say so, rather than refusing to import.
+      if (PointerSize != FromModel) {
+        revng_log(DILogger,
+                  "Pointer size from DWARF (" << PointerSize
+                                              << ") differs from the pointer "
+                                                 "size of the architecture ("
+                                              << FromModel
+                                              << "); using the former");
+      }
+
+      // The model only represents 32 and 64 bit pointers, so anything else has
+      // to be dropped here. Letting it through produces a model that cannot be
+      // verified, which is harder to diagnose than a missing prototype.
+      if (PointerSize != 4 and PointerSize != 8) {
+        reportIgnoredDie(Die, "Pointer size is neither 4 nor 8 bytes");
         rc_return model::UpcastableType::empty();
       }
 
-      uint64_t PointerSize = *MaybeByteSize->getAsUnsignedConstant();
       Result = model::PointerType::make(std::move(Result), PointerSize);
     } break;
 
