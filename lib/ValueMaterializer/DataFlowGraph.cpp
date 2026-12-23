@@ -247,9 +247,20 @@ materialize(MemoryOracle &MO,
     // Integer constant
     return MaterializedValue::fromConstant(C);
   } else if (auto *C = dyn_cast<ConstantExpr>(Operation)) {
-    // Handle casts
-    revng_assert(C->getNumOperands() == 1 and C->isCast());
-    return Operands[0];
+    // Rebuild constant expressions from their materialized operands.
+    // IntToPtr preserves our integer representation of pointers. Other casts
+    // must still apply their destination width when folding below.
+    if (C->getOpcode() == Instruction::IntToPtr)
+      return Operands[0];
+    SmallVector<Constant *, 4> Constants;
+    for (auto [Index, Operand] : llvm::enumerate(Operands)) {
+      if (Operand.hasSymbol() or Operand.isMutable())
+        return MaterializedValue::invalid();
+      Constants.push_back(Operand.toConstant(C->getOperand(Index)->getType()));
+    }
+    if (auto *Folded = dyn_cast<ConstantInt>(C->getWithOperands(Constants)))
+      return MaterializedValue::fromConstant(Folded);
+    return MaterializedValue::invalid();
   } else if (auto *Load = dyn_cast<LoadInst>(Operation)) {
     // Handle loads
 

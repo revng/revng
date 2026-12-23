@@ -8,6 +8,7 @@ bool init_unit_test();
 
 #include "llvm/Analysis/Passes.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/InitializePasses.h"
@@ -224,6 +225,35 @@ BOOST_AUTO_TEST_CASE(TestBindAndMaterialize) {
                                          APInt(64, 1)));
   revng_check(not Input->UseOracle);
   revng_check(not Input->OracleRange.has_value());
+}
+
+BOOST_AUTO_TEST_CASE(TestConstantExpressionCastWidths) {
+  LLVMContext C;
+  auto M = loadModule(C, "ret void");
+  auto *Global = M->getGlobalVariable("rdi", true);
+  auto *Return = M->getFunction("main")->getEntryBlock().getTerminator();
+  IRBuilder<> Builder(Return);
+  Value *Base = Builder.CreatePtrToInt(Global, Builder.getInt64Ty());
+  Value *Offset = Builder.CreateAdd(Base, Builder.getInt64(24));
+  APInt Address(64, 0x100402000);
+  MockupMemoryOracle MO(M->getDataLayout());
+  for (unsigned Width : { 32U, 128U }) {
+    Value *Casted = Builder.CreateZExtOrTrunc(Offset, Builder.getIntNTy(Width));
+    revng_check(cast<ConstantExpr>(Casted)->isCast());
+    auto DFG = DataFlowGraph::fromValue(Casted, {});
+    const DataFlowGraph::Node *Input = nullptr;
+    for (auto *Node : DFG.nodes())
+      if (Node->Value == Base)
+        Input = Node;
+    revng_check(Input != nullptr);
+    auto Result = DFG.bindAndMaterialize(DFG.getEntryNode(),
+                                         Input,
+                                         MO,
+                                         Address);
+    revng_check(Result.has_value());
+    APInt Expected = (Address + 24).zextOrTrunc(Width);
+    revng_check(Result->value() == Expected);
+  }
 }
 
 BOOST_AUTO_TEST_CASE(TestBindingWithPoisonResult) {
