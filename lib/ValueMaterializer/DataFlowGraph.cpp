@@ -8,6 +8,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/Support/GraphWriter.h"
 
+#include "revng/Model/FunctionTags.h"
 #include "revng/ValueMaterializer/DataFlowGraph.h"
 
 using namespace llvm;
@@ -176,13 +177,21 @@ DataFlowGraph::processValue(Value *V, Limits Limits) {
       auto *False = Select->getFalseValue();
       NewNode->addSuccessor(rc_recur processValue(False, Limits));
     }
-  } else if (isa<GlobalVariable>(V) or isa<Argument>(V)) {
-    // Ignore operands
+  } else if (auto *Global = dyn_cast<GlobalVariable>(V)) {
+    // Materialization runs before segment getters are inlined.
+    revng_assert(not FunctionTags::SegmentGlobal.isTagOf(Global));
+  } else if (isa<Argument>(V)) {
+    // Ignore operands.
   } else if (auto *Call = dyn_cast<CallBase>(V)) {
-    // Stop at calls, except for bswap
+    // Resolve segment getters and follow the supported intrinsics.
     if (auto *Callee = getCalledFunction(Call)) {
-      if (Callee->getIntrinsicID() == Intrinsic::bswap
-          or Callee->getIntrinsicID() == Intrinsic::fshl) {
+      if (FunctionTags::SegmentGlobalGetter.isTagOf(Callee)) {
+        MetaAddress Address = extractSegmentKeyFromMetadata(*Callee);
+        // TODO: Preserve the epoch and address space instead of discarding
+        // them here. This likely requires extending MaterializedValue.
+        NewNode->Value = ConstantInt::get(V->getType(), Address.address());
+      } else if (Callee->getIntrinsicID() == Intrinsic::bswap
+                 or Callee->getIntrinsicID() == Intrinsic::fshl) {
         auto *Operand = Call->getArgOperand(0);
         NewNode->addSuccessor(rc_recur processValue(Operand, Limits));
       }

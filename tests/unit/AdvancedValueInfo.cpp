@@ -15,6 +15,7 @@ bool init_unit_test();
 #include "llvm/Transforms/Scalar.h"
 
 #include "revng/ADT/Queue.h"
+#include "revng/Model/FunctionTags.h"
 #include "revng/Support/Debug.h"
 #include "revng/Support/IRHelpers.h"
 #include "revng/UnitTestHelpers/LLVMTestHelpers.h"
@@ -225,6 +226,25 @@ BOOST_AUTO_TEST_CASE(TestBindAndMaterialize) {
                                          APInt(64, 1)));
   revng_check(not Input->UseOracle);
   revng_check(not Input->OracleRange.has_value());
+}
+
+BOOST_AUTO_TEST_CASE(TestSegmentGetter) {
+  LLVMContext C;
+  auto M = loadModule(C, "ret void");
+  auto Address = MetaAddress::fromString("0x402000:Generic64");
+  auto Pool = FunctionTags::SegmentGlobalGetter.getPool(*M);
+  Function *Getter = Pool.get(*M, { Address, 4096 });
+  auto *Return = M->getFunction("main")->getEntryBlock().getTerminator();
+  IRBuilder<> Builder(Return);
+  Value *Call = Builder.CreateCall(Getter);
+  Value *Offset = Builder.CreateAdd(Call, Builder.getInt64(24));
+  auto Before = dumpToString(*M);
+  auto DFG = DataFlowGraph::fromValue(Offset, {});
+  MockupMemoryOracle MO(M->getDataLayout());
+  auto Values = DFG.materialize(DFG.getEntryNode(), MO);
+  revng_check(Values and Values->size() == 1);
+  revng_check((*Values)[0] == aI64(Address.address() + 24));
+  revng_check(dumpToString(*M) == Before);
 }
 
 BOOST_AUTO_TEST_CASE(TestConstantExpressionCastWidths) {
