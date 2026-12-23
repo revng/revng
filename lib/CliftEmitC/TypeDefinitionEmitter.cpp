@@ -380,7 +380,11 @@ void TypeDefinitionEmitter::emitTypeTree(const TypeDependencyNode &Root,
   const TypeDependencyNode *NodeToSkip = nullptr;
   for (const auto *Node : llvm::depth_first(&Root)) {
     revng_assert(not Node->T.getHandle().empty());
-    if (Node->IsDefinition && Node->T.getHandle() == Configuration.TypeToOmit) {
+    // Typedefs, including function types, have only a declaration node.
+    // Preserve forward declarations only for types with a separate definition.
+    bool IsDefinition = Node->IsDefinition
+                        or not isSeparateDeclarationAllowed(Node->T);
+    if (IsDefinition and Node->T.getHandle() == Configuration.TypeToOmit) {
       revng_assert(NodeToSkip == nullptr,
                    "Multiple nodes with the same handle.");
       NodeToSkip = Node;
