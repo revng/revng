@@ -49,11 +49,6 @@ bool verifyNoRepeatedRegisters(const RangeTypes &...Ranges) {
   return (Check(Ranges) && ...);
 }
 
-bool isFloatRegister(model::Register::Values Register) {
-  using model::Register::getPrimitiveKind;
-  return getPrimitiveKind(Register) == model::PrimitiveKind::Float;
-}
-
 /// Helps detecting unsupported ABI trait definition with respect to
 /// the way they return the return values.
 ///
@@ -74,17 +69,20 @@ bool verifyReturnValueLocation(const abi::Definition &D) {
   if (!model::Register::isUsedInArchitecture(RVLR, Architecture))
     return false;
 
-  if (isFloatRegister(D.ReturnValueLocationRegister())) {
-    // Float register used as the return value locations are not supported.
+  namespace PK = model::PrimitiveKind;
+  if (getPrimitiveKind(D.ReturnValueLocationRegister()) == PK::Float) {
+    // Float registers used as the return value locations are not supported.
     return false;
+
   } else if (llvm::is_contained(D.CalleeSavedRegisters(),
                                 D.ReturnValueLocationRegister())) {
-    // Using callee saved register as a return value location doesn't make
+    // Using callee saved registers as return value locations doesn't make
     // much sense: filter those out.
     return false;
+
   } else {
-    // The return value location register can optionally also be the first
-    // GPRs, but only the first one.
+    // The return value location register can optionally also be the very first
+    // GPR, but only the first one.
     const auto &GPRs = D.GeneralPurposeArgumentRegisters();
     const auto Iterator = llvm::find(GPRs, D.ReturnValueLocationRegister());
     if (Iterator != GPRs.end() && Iterator != GPRs.begin())
@@ -165,8 +163,8 @@ bool Definition::verify() const {
                                  CalleeSavedRegisters()))
     return false;
 
-  // Do not allow return value location to be callee saved or returned as
-  // a vector register.
+  // Do not allow return value location to be callee saved or use a floating
+  // point register.
   if (ReturnValueLocationRegister() != model::Register::Invalid) {
     // TODO: use optional instead of an array after switching to C++26 or newer.
     std::array ReturnValueLocation = { ReturnValueLocationRegister() };
