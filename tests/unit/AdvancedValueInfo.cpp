@@ -82,6 +82,7 @@ bool TestAdvancedValueInfoPass::runOnModule(llvm::Module &M) {
 
   MockupMemoryOracle MO(M.getDataLayout());
   DataFlowRangeAnalysis DFRA(M);
+  ConstraintCandidatesCache CandidatesCache;
 
   for (User *U : M.getGlobalVariable("pc", true)->users()) {
     if (auto *Store = dyn_cast<StoreInst>(U)) {
@@ -93,6 +94,7 @@ bool TestAdvancedValueInfoPass::runOnModule(llvm::Module &M) {
                                                            MO,
                                                            LVI,
                                                            DFRA,
+                                                           CandidatesCache,
                                                            DT,
                                                            {},
                                                            AVIOracle)

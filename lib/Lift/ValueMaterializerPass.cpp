@@ -79,6 +79,7 @@ PreservedAnalyses ValueMaterializerPass::run(Function &F,
   using namespace llvm;
 
   DataFlowRangeAnalysis DFRA(*F.getParent());
+  ConstraintCandidatesCache CandidatesCache;
 
   llvm::EliminateUnreachableBlocks(F, nullptr, false);
 
@@ -119,6 +120,7 @@ PreservedAnalyses ValueMaterializerPass::run(Function &F,
                                                      MO,
                                                      LVI,
                                                      DFRA,
+                                                     CandidatesCache,
                                                      DT,
                                                      Limits,
                                                      Oracle);

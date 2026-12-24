@@ -94,6 +94,7 @@ findStartNode(const DataFlowGraph &DFG) {
 static bool handleSwitch(SwitchInst *Switch,
                          LazyValueInfo &LVI,
                          DataFlowRangeAnalysis &DFRA,
+                         ConstraintCandidatesCache &CandidatesCache,
                          DominatorTree &DT,
                          RawBinaryMemoryOracle &MO) {
   // Skip empty switches.
@@ -104,14 +105,15 @@ static bool handleSwitch(SwitchInst *Switch,
   DataFlowGraph::Limits Limits(1000 /*MaxPhiLike*/, 1 /*MaxLoad*/);
 
   auto AVIOracle = Oracle::AdvancedValueInfo;
-  ::ValueMaterializer Results = ::ValueMaterializer::getValuesFor(Switch,
-                                                                  Condition,
-                                                                  MO,
-                                                                  LVI,
-                                                                  DFRA,
-                                                                  DT,
-                                                                  Limits,
-                                                                  AVIOracle);
+  auto Results = ::ValueMaterializer::getValuesFor(Switch,
+                                                   Condition,
+                                                   MO,
+                                                   LVI,
+                                                   DFRA,
+                                                   CandidatesCache,
+                                                   DT,
+                                                   Limits,
+                                                   AVIOracle);
   // We can not do too much without any values materialized.
   if (not Results.values())
     return false;
@@ -204,6 +206,7 @@ void SimplifySwitch::runOnFunction(const model::Function &ModelFunction) {
 
   DominatorTree DT(Function);
   DataFlowRangeAnalysis DFRA(M);
+  ConstraintCandidatesCache CandidatesCache;
   RawBinaryMemoryOracle MO(BinaryView, Binary.Architecture());
 
   for (BasicBlock &BB : Function) {
@@ -212,7 +215,7 @@ void SimplifySwitch::runOnFunction(const model::Function &ModelFunction) {
       if (not Switch)
         continue;
 
-      if (handleSwitch(Switch, LVI, DFRA, DT, MO))
+      if (handleSwitch(Switch, LVI, DFRA, CandidatesCache, DT, MO))
         Switch->eraseFromParent();
     }
   }

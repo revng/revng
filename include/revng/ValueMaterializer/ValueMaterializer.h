@@ -48,6 +48,7 @@ private:
   MemoryOracle &MO;
   llvm::LazyValueInfo &LVI;
   DataFlowRangeAnalysis &DFRA;
+  ConstraintCandidatesCache &CandidatesCache;
   const llvm::DominatorTree &DT;
   DataFlowGraph::Limits TheLimits;
   Oracle::Values Oracle;
@@ -69,6 +70,7 @@ private:
                     MemoryOracle &MO,
                     llvm::LazyValueInfo &LVI,
                     DataFlowRangeAnalysis &DFRA,
+                    ConstraintCandidatesCache &CandidatesCache,
                     const llvm::DominatorTree &DT,
                     DataFlowGraph::Limits TheLimits,
                     Oracle::Values Oracle) :
@@ -77,20 +79,26 @@ private:
     MO(MO),
     LVI(LVI),
     DFRA(DFRA),
+    CandidatesCache(CandidatesCache),
     DT(DT),
     TheLimits(TheLimits),
     Oracle(Oracle) {}
 
 public:
-  static ValueMaterializer getValuesFor(llvm::Instruction *Context,
-                                        llvm::Value *V,
-                                        MemoryOracle &MO,
-                                        llvm::LazyValueInfo &LVI,
-                                        DataFlowRangeAnalysis &DFRA,
-                                        const llvm::DominatorTree &DT,
-                                        DataFlowGraph::Limits TheLimits,
-                                        Oracle::Values Oracle) {
-    ValueMaterializer Result(Context, V, MO, LVI, DFRA, DT, TheLimits, Oracle);
+  /// \p DFRA and \p CandidatesCache cache information about the IR: share them
+  /// among all the values materialized in the same function.
+  static ValueMaterializer
+  getValuesFor(llvm::Instruction *Context,
+               llvm::Value *V,
+               MemoryOracle &MO,
+               llvm::LazyValueInfo &LVI,
+               DataFlowRangeAnalysis &DFRA,
+               ConstraintCandidatesCache &CandidatesCache,
+               const llvm::DominatorTree &DT,
+               DataFlowGraph::Limits TheLimits,
+               Oracle::Values Oracle) {
+    ValueMaterializer
+      Result(Context, V, MO, LVI, DFRA, CandidatesCache, DT, TheLimits, Oracle);
     Result.run();
     return Result;
   }
