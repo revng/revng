@@ -2,6 +2,10 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include "llvm/ADT/SmallString.h"
+#include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/YAMLParser.h"
+#include "llvm/Support/YAMLTraits.h"
 #include "llvm/Transforms/IPO/StripSymbols.h"
 
 #include "revng/Lift/JumpTargetReason.h"
@@ -72,18 +76,92 @@ findExternalFilePaths(const model::Architecture::Values Architecture) {
 /// model functions (true).
 using JumpTargetMap = std::map<MetaAddress, bool>;
 
-template<>
-struct llvm::yaml::CustomMappingTraits<JumpTargetMap> {
-  static void inputOne(IO &IO, StringRef Key, JumpTargetMap &Data) {
-    MetaAddress Address = MetaAddress::fromString(Key);
-    IO.mapRequired(Key.str().c_str(), Data[Address]);
+/// Write \p JumpTargets as a YAML mapping from each address to its boolean,
+/// to be read back by parseJumpTargets.
+///
+/// The keys need no quoting: MetaAddress::toString only produces hexadecimal
+/// numbers, letters, `_` and `:` never followed by a space.
+static void serializeJumpTargets(llvm::raw_ostream &OS,
+                                 const JumpTargetMap &JumpTargets) {
+  if (JumpTargets.empty()) {
+    OS << "---\n{}\n...\n";
+    return;
   }
 
-  static void output(IO &IO, JumpTargetMap &Data) {
-    for (auto &[Key, Value] : Data)
-      IO.mapRequired(Key.toString().c_str(), Value);
+  OS << "---\n";
+  for (const auto &[Address, DependsOnModelFunction] : JumpTargets)
+    OS << Address.toString() << ": "
+       << (DependsOnModelFunction ? "true" : "false") << "\n";
+  OS << "...\n";
+}
+
+/// Parse a JumpTargetMap written by serializeJumpTargets.
+///
+/// This doesn't use `llvm::yaml::Input` with `CustomMappingTraits`: at the end
+/// of a mapping, `Input` checks each of its keys against the keys requested so
+/// far, with a linear search. A `CustomMappingTraits` map requests all of its
+/// keys, so the check can't fail, but it's quadratic in the number of jump
+/// targets: on a binary with 459,455 of them it took ~6.5 minutes. Reading the
+/// mapping with the YAML parser directly is linear.
+static JumpTargetMap parseJumpTargets(llvm::StringRef YAML) {
+  using namespace llvm::yaml;
+
+  std::string ErrorMessage;
+  llvm::SourceMgr SM;
+  auto DiagnosticHandler = [](const llvm::SMDiagnostic &Diagnostic,
+                              void *Context) {
+    llvm::raw_string_ostream OS(*static_cast<std::string *>(Context));
+    Diagnostic.print(/*ProgName=*/nullptr, OS, /*ShowColors=*/false);
+  };
+  SM.setDiagHandler(DiagnosticHandler, &ErrorMessage);
+  Stream TheStream(YAML, SM, /*ShowColors=*/false);
+
+  auto Fail = [&ErrorMessage](llvm::StringRef What) {
+    std::string Message = ("Invalid jump targets: " + What + "\n").str()
+                          + ErrorMessage;
+    revng_abort(Message.c_str());
+  };
+
+  // Read only the first document, as `llvm::yaml::Input` does. An empty one is
+  // an empty map.
+  JumpTargetMap Result;
+  Node *Root = TheStream.begin()->getRoot();
+  if (llvm::isa_and_nonnull<NullNode>(Root))
+    return Result;
+
+  auto *Mapping = llvm::dyn_cast_or_null<MappingNode>(Root);
+  if (Mapping == nullptr)
+    Fail("not a mapping");
+
+  llvm::SmallString<32> KeyStorage;
+  llvm::SmallString<8> ValueStorage;
+  for (KeyValueNode &Entry : *Mapping) {
+    auto *Key = llvm::dyn_cast_or_null<ScalarNode>(Entry.getKey());
+    auto *Value = llvm::dyn_cast_or_null<ScalarNode>(Entry.getValue());
+    if (Key == nullptr or Value == nullptr)
+      Fail("an entry is not a scalar pair");
+
+    KeyStorage.clear();
+    ValueStorage.clear();
+    llvm::StringRef ValueText = Value->getValue(ValueStorage);
+    bool DependsOnModelFunction = false;
+    llvm::StringRef Error = ScalarTraits<bool>::input(ValueText,
+                                                      nullptr,
+                                                      DependsOnModelFunction);
+    if (not Error.empty())
+      Fail(Error);
+
+    // serializeJumpTargets writes the keys in order, so appending is the
+    // common case. As `llvm::yaml::Input` does, the last of repeated keys wins.
+    MetaAddress Address = MetaAddress::fromString(Key->getValue(KeyStorage));
+    Result.insert_or_assign(Result.end(), Address, DependsOnModelFunction);
   }
-};
+
+  if (TheStream.failed())
+    Fail("YAML parse error");
+
+  return Result;
+}
 
 static std::tuple<bool, std::map<MetaAddress, bool>>
 collectJumpTargets(const llvm::Module &Module) {
@@ -237,7 +315,7 @@ CustomInvalidationData Lift::run() {
     auto [HasRoot, JumpTargets] = collectJumpTargets(Module);
     revng_assert(HasRoot);
     llvm::raw_svector_ostream OS(SerializedInvalidation.data());
-    serialize(OS, JumpTargets);
+    serializeJumpTargets(OS, JumpTargets);
   }
 
   return { {}, { { ObjectID(), SerializedInvalidation } } };
@@ -270,7 +348,7 @@ Lift::processCustomInvalidation(const InvalidationData &Data,
   auto DataBuffer = std::get<1>(LLVMModuleData[0]);
   llvm::StringRef String(reinterpret_cast<const char *>(DataBuffer.data()),
                          DataBuffer.size());
-  auto JumpTargets = llvm::cantFail(fromString<JumpTargetMap>(String));
+  JumpTargetMap JumpTargets = parseJumpTargets(String);
 
   if (shouldInvalidateRoot(JumpTargets, Diff.get()))
     return { {}, { ObjectID() } };

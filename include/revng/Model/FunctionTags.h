@@ -30,6 +30,7 @@ extern Tag ClobbererFunction;
 extern Tag WriterFunction;
 extern Tag ReaderFunction;
 extern Tag OpaqueReturnAddressFunction;
+extern Tag OriginalHelper;
 extern Tag CSV;
 inline const char *UniqueIDMDName = "revng.unique_id";
 extern Tag ScopeCloserMarker;

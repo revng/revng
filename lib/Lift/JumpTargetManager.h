@@ -15,6 +15,8 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/PointerUnion.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/MemorySSAUpdater.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/PassManager.h"
@@ -546,6 +548,9 @@ private:
   /// Register as jump targets the code pointers described by relocations
   void findRelocatedCodePointers();
 
+  /// Fill `RelocationsByAddress` from the model
+  void indexRelocations();
+
   /// Register \p PC, stored at \p Location, as a jump target
   void registerCodePointer(MetaAddress Location, MetaAddress PC);
 
@@ -574,6 +579,23 @@ private:
 
   llvm::Function *ExitTB;
   MetaAddressRangeSet ExecutableRanges;
+
+  /// A relocation of the model, along with the dynamic function or the segment
+  /// it belongs to
+  struct OwnedRelocation {
+    const model::Relocation *Relocation;
+    llvm::PointerUnion<const model::DynamicFunction *, const model::Segment *>
+      Owner;
+  };
+
+  /// The relocations of the model, indexed by the address they apply to, so
+  /// that `readFromPointer` doesn't scan all of them for each load. The
+  /// relocations at an address are in model order, those of the dynamic
+  /// functions first. Like `ExecutableRanges`, it's computed once, in the
+  /// constructor. It's only looked up, never iterated, so its order doesn't
+  /// matter.
+  llvm::DenseMap<MetaAddress, llvm::SmallVector<OwnedRelocation, 1>>
+    RelocationsByAddress;
 
   llvm::BasicBlock *Dispatcher;
   llvm::SwitchInst *DispatcherSwitch;

@@ -108,7 +108,10 @@ void CompileRootModule::run() {
     auto OptionalHelpers = ResourceFinder.findFile(LibHelpersName);
     revng_assert(OptionalHelpers.has_value(), "Cannot find tinycode helpers");
 
-    auto HelpersModule = parseIR(M->getContext(), OptionalHelpers.value());
+    // The helper file has thousands of bodies, most of which are not used, so
+    // lazy parsing is used. Linking reads only what is needed.
+    auto HelpersModule = parseIRLazily(M->getContext(),
+                                       OptionalHelpers.value());
 
     linkModules(std::move(HelpersModule), *M, GlobalValue::InternalLinkage);
 

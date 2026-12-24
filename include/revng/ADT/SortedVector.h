@@ -4,6 +4,9 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include <algorithm>
+#include <iterator>
+
 #include "llvm/ADT/STLExtras.h"
 
 #include "revng/ADT/KeyedObjectContainer.h"
@@ -18,11 +21,11 @@ unique_last(ForwardIt First, ForwardIt Last, BinaryPredicate Predicate) {
 
   ForwardIt Result = First;
   while (++First != Last) {
-    if (not Predicate(*Result, *First) and ++Result != First) {
+    if (not Predicate(*Result, *First))
+      ++Result;
+
+    if (Result != First)
       *Result = std::move(*First);
-    } else {
-      *Result = std::move(*First);
-    }
   }
 
   return ++Result;
@@ -330,9 +333,13 @@ public:
   class BatchInserterBase {
   private:
     SortedVector *SV = nullptr;
+    /// The size of the vector when the batch started: the elements before
+    /// this index are the original, sorted, ones
+    size_t SortedPrefix = 0;
 
   public:
-    BatchInserterBase(SortedVector &SV) : SV(&SV) {
+    BatchInserterBase(SortedVector &SV) :
+      SV(&SV), SortedPrefix(SV.TheVector.size()) {
       revng_assert(not SV.BatchInsertInProgress);
       SV.BatchInsertInProgress = true;
     }
@@ -342,11 +349,13 @@ public:
 
     BatchInserterBase(BatchInserterBase &&Other) {
       SV = Other.SV;
+      SortedPrefix = Other.SortedPrefix;
       Other.SV = nullptr;
     }
 
     BatchInserterBase &operator=(BatchInserterBase &&Other) {
       SV = Other.SV;
+      SortedPrefix = Other.SortedPrefix;
       Other.SV = nullptr;
     }
 
@@ -355,7 +364,7 @@ public:
     void commit() {
       if (SV != nullptr && SV->BatchInsertInProgress) {
         SV->BatchInsertInProgress = false;
-        SV->sort<EnsureUnique>();
+        SV->sortAppended<EnsureUnique>(SortedPrefix);
       }
     }
 
@@ -439,12 +448,65 @@ private:
     return not compareKeys(LHS, RHS) and not compareKeys(RHS, LHS);
   }
 
+  /// Sorts the newly appended elements into the vector.
+  /// The first \p SortedPrefix elements are assumed to already be sorted.
+  ///
+  /// Sorting the entire vector has time complexity O(n log n), where n is the
+  /// total size of the vector.
+  ///
+  /// Sorting only the new elements has that same complexity, but n is often
+  /// smaller. After sorting the new elements, they are merged into the rest of
+  /// the vector.
+  ///
+  /// `std::inplace_merge` technically has a worst case complexity equivalent to
+  /// sorting, but in practice the library implementation allocated memory in
+  /// order to achieve O(n) time complexity (assuming the allocation succeeds).
+  template<bool EnsureUnique>
+  void sortAppended(size_t SortedPrefix) {
+    revng_assert(SortedPrefix <= TheVector.size());
+    auto Middle = begin() + SortedPrefix;
+
+    if (Middle == end())
+      return;
+
+    if constexpr (EnsureUnique)
+      std::sort(Middle, end(), compareElements);
+    else
+      std::stable_sort(Middle, end(), compareElements);
+
+    // The position of the first element where the container content has
+    // changed. Used for the subsequent duplicate detection.
+    auto First = Middle;
+
+    // * If the vector was previously empty, nothing more needs to be done.
+    // * Otherwise, if all new elements are placed after the original elements,
+    //   nothing more needs to be done.
+    // * Otherwise, the new elements are merged into the sequence of original
+    //   elements.
+    if (Middle != begin()
+        and not compareElements(*std::prev(Middle), *Middle)) {
+
+      // `std::inplace_merge` is stable. Equal elements are merged original
+      // first, then new ones in insertion order.
+      std::inplace_merge(begin(), Middle, end(), compareElements);
+      First = begin();
+    }
+
+    if constexpr (EnsureUnique) {
+      revng_assert(std::adjacent_find(First, end(), elementsEqual) == end(),
+                   "Multiples of the same element in a `SortedVector`.");
+    } else {
+      auto NewEnd = unique_last(First, end(), elementsEqual);
+      TheVector.erase(NewEnd, end());
+    }
+  }
+
   template<bool EnsureUnique>
   void sort() {
     if constexpr (EnsureUnique) {
       std::sort(begin(), end(), compareElements);
-      revng_check(std::adjacent_find(begin(), end(), elementsEqual) == end(),
-                  "Multiples of the same element in a `SortedVector`.");
+      revng_assert(std::adjacent_find(begin(), end(), elementsEqual) == end(),
+                   "Multiples of the same element in a `SortedVector`.");
     } else {
       std::stable_sort(begin(), end(), compareElements);
       auto NewEnd = unique_last(begin(), end(), elementsEqual);
