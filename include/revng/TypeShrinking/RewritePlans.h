@@ -7,8 +7,10 @@
 #include <tuple>
 #include <variant>
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/InstrTypes.h"
 
@@ -27,7 +29,7 @@ enum class ExtensionKind {
 };
 
 /// How to compute and represent an integer result.
-/// Applying an instance { 8, 16, ExtensionKind::Sign, true } to %r:
+/// Applying { 8, 16, ExtensionKind::Sign, 0 } to %r:
 ///
 /// before:
 ///
@@ -44,13 +46,15 @@ enum class ExtensionKind {
 ///     %4 = trunc i16 %3 to i8    ; ResultWidth
 ///     %5 = sext i8 %4 to i64     ; ResultExtension, for the i64 return
 ///     ret i64 %5
-///
-/// Lossless: %5 always equals %r, rather than only in its demanded bits.
 struct IntegerRewrite {
   unsigned ResultWidth = 0;
   unsigned ComputationWidth = 0;
   ExtensionKind ResultExtension = ExtensionKind::Zero;
-  bool Lossless = false;
+
+  /// Low-bit prefix retained from a left shift's input, then zero-extended
+  /// to ComputationWidth. Other operations leave this zero.
+  /// `(x << 3) & 0x7fffffff8` needs 35 result bits but only 32 bits of x.
+  unsigned ShiftInputWidth = 0;
 };
 
 /// How to compare narrowed operands; the result is always i1.
@@ -87,9 +91,9 @@ public:
   RewritePlan() = default;
 
 public:
-  /// Select a representation preserving the low \p Demand bits of I's result.
-  /// Return an empty plan when I's opcode is unsupported. A \p Demand of zero
-  /// still gets a plan, so that its computation is rebuilt without flags.
+  /// Select a representation preserving the \p Demand bits of I's result.
+  /// Return an empty plan when I's opcode is unsupported. The caller handles
+  /// discarding undemanded instructions separately.
   ///
   /// For example, with the default minimum width of 8:
   ///
@@ -141,8 +145,9 @@ public:
   ///     %2 = trunc i64 %1 to i8
   ///     %3 = zext i8 %2 to i64
   ///     ret i64 %3
-  static RewritePlan
-  create(llvm::Instruction &I, unsigned Demand, const SCCPValueRanges &Ranges);
+  static RewritePlan create(llvm::Instruction &I,
+                            const llvm::APInt &Demand,
+                            const SCCPValueRanges &Ranges);
 
 public:
   /// Whether this plan rebuilds anything.
@@ -169,15 +174,6 @@ public:
       return Integer->ResultWidth;
     return 1;
   }
-
-  /// Whether extending the result back to the original width reproduces the
-  /// original value; a comparison always does.
-  bool isLossless() const {
-    revng_assert(*this);
-    if (auto *Integer = getIntegerRewrite())
-      return Integer->Lossless;
-    return true;
-  }
 };
 
 /// The plans for rebuilding the integer computations of a function.
@@ -185,13 +181,19 @@ public:
 /// Only instructions participating in rebuilding have a plan. This includes
 /// supported instructions whose width stays unchanged but whose operands may
 /// acquire new representations. An absent instruction is not rebuilt. Dead
-/// instructions get no plan and are left for DCE.
+/// instructions are discarded before rebuilding their live producers.
 class RewritePlans {
 private:
   llvm::Function &F;
   llvm::MapVector<llvm::Instruction *, RewritePlan> Plans;
 
-  /// Whether some plan narrows a result, or the operands of a comparison.
+  /// Undemanded computations, including cycles, removed before rebuilding.
+  llvm::SmallVector<llvm::Instruction *, 32> Discarded;
+
+  /// Partial-demand users may receive different undemanded operand bits.
+  llvm::SmallVector<llvm::Instruction *, 16> FlagsToDrop;
+
+  /// Whether some plan narrows a result, an input, or a comparison.
   bool NarrowsAnything = false;
 
   /// The narrow value built for each planned instruction.
@@ -206,6 +208,13 @@ public:
   explicit RewritePlans(llvm::Function &F) : F(F) {}
 
 public:
+  /// Remove an instruction whose result has no demanded bits and whose
+  /// execution can be omitted. This includes non-integer dead instructions.
+  void discard(llvm::Instruction &I) { Discarded.push_back(&I); }
+
+  /// Discard poison-generating flags if applying the plans changes anything.
+  void dropFlags(llvm::Instruction &I) { FlagsToDrop.push_back(&I); }
+
   /// Plan \p I. Instructions must be planned in reverse post-order, because
   /// \ref apply rebuilds them in this order, and an instruction other than a
   /// PHI can only be rebuilt after its operands.
@@ -253,6 +262,7 @@ public:
   void dump() const debug_function;
 
 private:
+  void eraseDiscarded();
   llvm::Value *rebuild(llvm::Instruction &I, const RewritePlan &Plan);
   void finalizePhis();
   void replaceUses();

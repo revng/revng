@@ -73,12 +73,6 @@ public:
     return MemoryOracle.load(Value.getLimitedValue(), Size);
   }
 
-  MaterializedValue byteSwap() const {
-    MaterializedValue Result = *this;
-    Result.Value = Value.byteSwap();
-    return Result;
-  }
-
 public:
   bool operator==(const MaterializedValue &Other) const {
     auto MaxBitWidth = std::max(Value.getBitWidth(), Other.Value.getBitWidth());

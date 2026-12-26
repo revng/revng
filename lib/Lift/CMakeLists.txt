@@ -31,6 +31,7 @@ target_link_libraries(
          revngFunctionCallIdentification
          revngModel
          revngSupport
+         revngSimplifyComparisons
          revngTypeShrinking
          revngEarlyFunctionAnalysis
          revngValueMaterializer

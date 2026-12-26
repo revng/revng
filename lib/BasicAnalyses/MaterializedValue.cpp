@@ -25,11 +25,13 @@ MaterializedValue::apply(llvm::Instruction *Operation,
   Result.IsValid = true;
 
   //
-  // Merge AffectedBy sets
+  // Merge memory dependencies and mutability from every operand.
   //
-  for (const MaterializedValue &Value : Operands)
+  for (const MaterializedValue &Value : Operands) {
+    Result.IsMutable |= Value.IsMutable;
     for (const MemoryRange &Range : Value.AffectedBy)
       Result.AffectedBy.push_back(Range);
+  }
 
   //
   // Detect symbol name
@@ -86,13 +88,25 @@ MaterializedValue::apply(llvm::Instruction *Operation,
     ++Index;
   }
 
+  // ConstantFoldInstOperands expects the callee after the call arguments.
+  if (auto *Call = dyn_cast<CallBase>(Operation)) {
+    auto *Callee = getCalledFunction(Call);
+    if (Callee == nullptr)
+      return MaterializedValue::invalid();
+    revng_assert(Operands.size() == Call->arg_size());
+    ConstantOperands.push_back(Callee);
+  }
+
   //
   // Perform computation
   //
   const auto &DL = getModule(Operation)->getDataLayout();
   auto *Folded = ConstantFoldInstOperands(Operation, ConstantOperands, DL);
-  revng_assert(Folded != nullptr);
-  Result.Value = cast<ConstantInt>(Folded)->getValue();
+  // Folding can produce poison, for example when a bound divisor is zero.
+  auto *Integer = dyn_cast_or_null<ConstantInt>(Folded);
+  if (Integer == nullptr)
+    return MaterializedValue::invalid();
+  Result.Value = Integer->getValue();
 
   return Result;
 }

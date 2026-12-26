@@ -14,12 +14,16 @@
 // them to a more human-readable format. This enhancement is crucial for
 // improving code comprehension.
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/Triple.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/LazyValueInfo.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Support/GenericDomTreeConstruction.h"
 
 #include "revng/Canonicalize/SimplifySwitch.h"
 #include "revng/Model/Architecture.h"
@@ -45,9 +49,10 @@ public:
 
   MaterializedValue load(uint64_t LoadAddress, unsigned LoadSize) final {
     auto Address = MetaAddress::fromGeneric(Architecture, LoadAddress);
-    return BinaryView.load(Address,
-                           LoadSize,
-                           model::Architecture::isLittleEndian(Architecture));
+    return BinaryView
+      .loadConstant(Address,
+                    LoadSize,
+                    model::Architecture::isLittleEndian(Architecture));
   }
 };
 
@@ -61,31 +66,41 @@ static BasicBlock *getBlockFor(SwitchInst *Switch, Constant *C) {
   return nullptr;
 }
 
-static BidirectionalNode<DataFlowNode> *
-findStartNode(const DataFlowGraph &DFG) {
-  bool BailOut = false;
-  BidirectionalNode<DataFlowNode> *Result = nullptr;
-  for (const BidirectionalNode<DataFlowNode> *BidirectNode : DFG.nodes()) {
-    const DataFlowNode &Node = *BidirectNode;
-    // Ignore nodes that are constants in the DFG.
-    if (isa<ConstantInt>(Node.Value))
+static const DataFlowGraph::Node *findStartNode(DataFlowGraph &DFG) {
+  using Node = DataFlowGraph::Node;
+  DominatorTreeBase<Node, false> DFGDT;
+  DFGDT.recalculate(DFG);
+
+  // DFG edges go from a result to its operands. The nearest common dominator
+  // of all varying inputs is the earliest expression that captures them all.
+  // PHIs/selects introduce a choice of their own: binding x in
+  // `table[flag ? 1 : x]` still leaves two targets, so bind the select instead.
+  const Node *Result = nullptr;
+  SmallPtrSet<const Node *, 16> Visited;
+  SmallVector<const Node *, 16> Worklist{ DFG.getEntryNode() };
+  while (not Worklist.empty()) {
+    const Node *N = Worklist.pop_back_val();
+    if (not Visited.insert(N).second or isa<ConstantInt>(N->Value))
       continue;
 
-    if (Node.UseOracle) {
-      if (Result != nullptr) {
-        BailOut = true;
-        break;
-      } else {
-        // TODO: Fix this const_cast.
-        BidirectionalNode<DataFlowNode>
-          *N = const_cast<BidirectionalNode<DataFlowNode> *>(BidirectNode);
+    if (N->UseOracle or isPhiLike(N->Value)) {
+      if (Result == nullptr)
         Result = N;
-      }
+      else
+        while (not DFGDT.dominates(Result, N))
+          Result = DFGDT.getNode(Result)->getIDom()->getBlock();
     }
+
+    // Materialization stops at an oracle node; inputs below it do not affect
+    // how the rest of the graph is evaluated.
+    if (not N->UseOracle)
+      for (const Node *Operand : N->successors())
+        Worklist.push_back(Operand);
   }
 
-  // We found more than one start node.
-  if (Result == nullptr or BailOut)
+  // Selecting the original condition would leave the switch unchanged.
+  if (Result == nullptr or Result == DFG.getEntryNode()
+      or not Result->Value->getType()->isIntegerTy())
     return nullptr;
 
   return Result;
@@ -123,22 +138,37 @@ static bool handleSwitch(SwitchInst *Switch,
     return false;
   }
 
-  const DataFlowGraph &DFG = Results.dataFlowGraph();
-  // Identify the only node in the data flow graph that's associated to an
-  // Oracle and use it as a switch condition.
-  BidirectionalNode<DataFlowNode> *StartNode = findStartNode(DFG);
+  DataFlowGraph &DFG = Results.dataFlowGraph();
+  // Select an expression that captures every varying input and choice.
+  const BidirectionalNode<DataFlowNode> *StartNode = findStartNode(DFG);
   if (!StartNode) {
     revng_log(Log, "Have not found a proper start node!");
     return false;
   }
 
+  if (auto *I = dyn_cast<Instruction>(StartNode->Value))
+    if (not DT.dominates(I, Switch))
+      return false;
+
+  // A composed selector can have holes in its range. Enumerate its actual
+  // materialized values rather than the enclosing oracle interval.
+  auto Inputs = DFG.materialize(StartNode, MO);
+  if (not Inputs or Inputs->empty())
+    return false;
+
   // Order the cases by the value each one matches, for determinism
   std::map<ConstantInt *, BasicBlock *, ConstantIntLess> NewLabels;
-  for (const llvm::APInt &Value : *StartNode->OracleRange) {
-    std::optional<MaterializedValue> OldValue = DFG.materializeOne(StartNode,
-                                                                   MO,
-                                                                   Value);
-    if (not OldValue) {
+  SmallPtrSet<Constant *, 8> CoveredCases;
+  for (const MaterializedValue &Input : *Inputs) {
+    if (Input.hasSymbol() or Input.isMutable())
+      return false;
+    const APInt &Value = Input.value();
+    std::optional<MaterializedValue>
+      OldValue = DFG.bindAndMaterialize(DFG.getEntryNode(),
+                                        StartNode,
+                                        MO,
+                                        Value);
+    if (not OldValue or OldValue->hasSymbol() or OldValue->isMutable()) {
       revng_log(Log,
                 "Have not found materialized value for "
                   << Value.getZExtValue());
@@ -157,10 +187,12 @@ static bool handleSwitch(SwitchInst *Switch,
       return false;
     }
     NewLabels[cast<ConstantInt>(ConstantForTheValue)] = BlockForValue;
+    CoveredCases.insert(ConstantForOld);
   }
 
-  // We have not found all the cases for the new switch.
-  if (Switch->getNumCases() != NewLabels.size())
+  // Multiple inputs may reach the same target, for example table[x >> 1].
+  // Require coverage of the original targets, not a one-to-one mapping.
+  if (Switch->getNumCases() != CoveredCases.size())
     return false;
 
   // Recreate the new switch.
@@ -172,6 +204,25 @@ static bool handleSwitch(SwitchInst *Switch,
   for (auto &NewLabel : NewLabels)
     NewSwitch->addCase(NewLabel.first, NewLabel.second);
 
+  // PHIs have one incoming entry per edge, even when several switch labels
+  // share a successor. Coverage preserves every old edge; duplicate its value
+  // for each additional input label reaching that successor.
+  SmallDenseMap<BasicBlock *, unsigned, 8> AdditionalEdges;
+  for (BasicBlock *Successor : successors(NewSwitch))
+    ++AdditionalEdges[Successor];
+  for (BasicBlock *Successor : successors(Switch)) {
+    revng_assert(AdditionalEdges[Successor] > 0);
+    --AdditionalEdges[Successor];
+  }
+  for (auto [Successor, Count] : AdditionalEdges) {
+    for (PHINode &Phi : Successor->phis()) {
+      Value *Incoming = Phi.getIncomingValueForBlock(Switch->getParent());
+      for (unsigned Index = 0; Index < Count; ++Index)
+        Phi.addIncoming(Incoming, Switch->getParent());
+    }
+  }
+
+  NewSwitch->setDebugLoc(Switch->getDebugLoc());
   Switch->replaceAllUsesWith(NewSwitch);
 
   return true;
@@ -212,8 +263,10 @@ void SimplifySwitch::runOnFunction(const model::Function &ModelFunction) {
       if (not Switch)
         continue;
 
-      if (handleSwitch(Switch, LVI, DFRA, DT, MO))
+      if (handleSwitch(Switch, LVI, DFRA, DT, MO)) {
         Switch->eraseFromParent();
+        LVI.clear(&M);
+      }
     }
   }
 }

@@ -2,6 +2,8 @@
 ; This file is distributed under the MIT License. See LICENSE.md for details.
 ;
 ; RUN: %root/bin/revng opt -S -type-shrinking -verify %s | FileCheck %s
+; RUN: %root/bin/revng opt -S -bdce %s | FileCheck %s --check-prefix=BDCE
+; RUN: %root/bin/revng opt -S -bdce -type-shrinking -verify %s | FileCheck %s
 
 ; A loop invariant needs a fixed point even though the eventual range is tiny.
 declare i1 @again()
@@ -72,4 +74,35 @@ taken:
 untaken:
   %sum = add i64 %x, 1
   ret i64 %sum
+}
+
+; Ordinary BDCE cannot prove this cyclic shift count stays in [8, 16), but
+; SCCP can. The low byte of q << amount is always zero, so q is undemanded.
+; Remove q before narrowing its live divisor: x=1 changes e from 256 to 0.
+define i8 @sccp_dead_division(i64 %x, i64 %numerator, i3 %seed, i3 %mask, ptr %out) {
+; BDCE-LABEL: @sccp_dead_division(
+; BDCE: udiv i64
+; CHECK-LABEL: @sccp_dead_division(
+; CHECK: xor i8
+; CHECK-NOT: udiv
+; CHECK: ret i8
+entry:
+  %d = or i64 %x, 256
+  %e = xor i64 %d, 1
+  %q = udiv i64 %numerator, %e
+  %start_low = zext i3 %seed to i64
+  %start = or i64 %start_low, 8
+  %wide_mask = zext i3 %mask to i64
+  br label %loop
+loop:
+  %amount = phi i64 [ %start, %entry ], [ %next, %loop ]
+  %next = xor i64 %amount, %wide_mask
+  %shifted = shl i64 %q, %amount
+  %low = trunc i64 %shifted to i8
+  store i8 %low, ptr %out
+  %continue = call i1 @again()
+  br i1 %continue, label %loop, label %exit
+exit:
+  %result = trunc i64 %e to i8
+  ret i8 %result
 }

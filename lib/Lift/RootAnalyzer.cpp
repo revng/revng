@@ -31,6 +31,7 @@
 #include "revng/BasicAnalyses/ShrinkInstructionOperandsPass.h"
 #include "revng/FunctionCallIdentification/FunctionCallIdentification.h"
 #include "revng/Model/ABI/Definition.h"
+#include "revng/SimplifyComparisons/SimplifyComparisons.h"
 #include "revng/Support/FunctionCallMarker.h"
 #include "revng/Support/GlobalToLocalPromoter.h"
 #include "revng/Support/IRBuilder.h"
@@ -715,11 +716,16 @@ SummaryCallsBuilder RootAnalyzer::optimize(llvm::Function *OptimizedFunction,
     // TypeShrinking back to 64-bits.
     FPM.addPass(TypeShrinking::TypeShrinkingPass());
 
+    // Expose comparisons after shrinking before querying their ranges.
+    FPM.addPass(revng::SimplifyComparisonsPass());
+
     // It is important to run EarlyCSE after TypeShrinking to factor trunc
     // instructions and have more accurate constraints.
     FPM.addPass(EarlyCSEPass(true));
 
-    FPM.addPass(SimplifyCFGPass());
+    FPM.addPass(SimplifyCFGPass(SimplifyCFGOptions()
+                                  .reduceSwitchRange(false)
+                                  .foldRangeChecksIntoSwitches(true)));
 
     // Drop range metadata
     FPM.addPass(DropRangeMetadataPass());

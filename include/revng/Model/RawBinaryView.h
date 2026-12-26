@@ -104,6 +104,11 @@ public:
                          unsigned LoadSize,
                          bool IsLittleEndian) const;
 
+  /// Load an immutable value, or return an invalid value if unavailable.
+  MaterializedValue loadConstant(const MetaAddress &Address,
+                                 unsigned LoadSize,
+                                 bool IsLittleEndian) const;
+
   // Factored-out checkPrecondition, should be added to each pipe that uses
   // this class. Eventually this will be moved into Binary::verify.
   static llvm::Error checkPrecondition(const model::Binary &Binary);

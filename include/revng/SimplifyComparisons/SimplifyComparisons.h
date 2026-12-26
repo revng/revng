@@ -8,8 +8,8 @@
 
 namespace revng {
 
-/// Expose packed flag predicates and recover signed comparisons of narrow
-/// values.
+/// Expose packed flag predicates, recover signed comparisons of narrow
+/// values, and express masked comparisons on their source values.
 class SimplifyComparisonsPass
   : public llvm::PassInfoMixin<SimplifyComparisonsPass> {
 public:

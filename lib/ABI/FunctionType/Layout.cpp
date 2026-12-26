@@ -899,9 +899,9 @@ UsedRegisters usedRegisters(const model::CABIFunctionDefinition &Function) {
     return Result;
   }
 
-  // Iterate over arguments until we are sure no further argument can use
-  // any registers.
-  for (const model::Argument &Argument : Function.Arguments().asVector()) {
+  // Track the whole argument list: appending an argument can change the
+  // register set, including when the list is initially empty.
+  for (const model::Argument &Argument : Function.Arguments()) {
     // An argument the ABI's floating point strategy drops occupies no
     // register.
     auto Distributed = Distributor.nextArgument(*Argument.Type());
