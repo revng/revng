@@ -1,0 +1,134 @@
+#
+# This file is distributed under the MIT License. See LICENSE.md for details.
+#
+# Editing a typedef must omit its old declaration and dependent types from
+# the input header. Independent types must remain available. Types with a
+# separate definition must retain their forward declaration and its users.
+#
+# RUN: split-file %s %t
+# RUN: %root/bin/revng pipeline run-analysis edit-c-type -c %t/function.yml %t/model.yml -o %t/function-model.yml
+# RUN: FileCheck %s --check-prefix=FUNCTION < %t/function-model.yml
+# RUN: %root/bin/revng pipeline run-analysis edit-c-type -c %t/typedef.yml %t/model.yml -o %t/typedef-model.yml
+# RUN: FileCheck %s --check-prefix=TYPEDEF < %t/typedef-model.yml
+# RUN: %root/bin/revng pipeline run-analysis edit-c-type -c %t/struct.yml %t/model.yml -o %t/struct-model.yml
+# RUN: FileCheck %s --check-prefix=STRUCT < %t/struct-model.yml
+
+# FUNCTION:      ID: 68
+# FUNCTION-NEXT: Kind: CABIFunctionDefinition
+# FUNCTION:      Arguments:
+# FUNCTION-NEXT:   - Index: 0
+# FUNCTION:        - Index: 1
+# FUNCTION-NEXT:      Type:
+# FUNCTION-NEXT:        Kind: PrimitiveType
+# FUNCTION-NEXT:        PrimitiveKind: Signed
+# FUNCTION-NEXT:        Size: 4
+# Dependents are omitted from the header, not removed from the model.
+# FUNCTION:      Name: Callback
+# FUNCTION:      Name: Holder
+
+# TYPEDEF:      ID: 70
+# TYPEDEF-NEXT: Kind: TypedefDefinition
+# TYPEDEF-NEXT: Name: Scalar
+# TYPEDEF-NEXT: UnderlyingType:
+# TYPEDEF-NEXT:   Kind: PrimitiveType
+# TYPEDEF-NEXT:   PrimitiveKind: Signed
+# TYPEDEF-NEXT:   Size: 8
+
+# STRUCT:      ID: 72
+# STRUCT-NEXT: Kind: StructDefinition
+# STRUCT-NEXT: Name: Node
+# STRUCT-NEXT: Size: 12
+# STRUCT:      Offset: 0
+# STRUCT:      Kind: PointerType
+# STRUCT-NEXT: PointerSize: 8
+# STRUCT-NEXT: PointeeType:
+# STRUCT-NEXT:   Kind: DefinedType
+# STRUCT-NEXT:   Definition: "/TypeDefinitions/72-StructDefinition"
+# STRUCT:      Offset: 8
+# STRUCT:      Name: value
+
+#--- function.yml
+---
+LocationToEdit: /type-definition/68-CABIFunctionDefinition
+CCode: |
+  typedef _ABI(SystemV_x86_64) int32_t cabifunction_68(int32_t, Scalar);
+
+
+#--- typedef.yml
+---
+LocationToEdit: /type-definition/70-TypedefDefinition
+CCode: |
+  typedef int64_t Scalar;
+
+
+#--- struct.yml
+---
+LocationToEdit: /type-definition/72-StructDefinition
+CCode: |
+  struct _PACKED Node {
+    NodePointer next;
+    int32_t value;
+  };
+
+
+#--- model.yml
+---
+Architecture: x86_64
+DefaultABI: SystemV_x86_64
+TypeDefinitions:
+  - ID: 68
+    Kind: CABIFunctionDefinition
+    ABI: SystemV_x86_64
+    ReturnType:
+      Kind: PrimitiveType
+      PrimitiveKind: Signed
+      Size: 4
+    Arguments:
+      - Index: 0
+        Type:
+          Kind: PrimitiveType
+          PrimitiveKind: Signed
+          Size: 4
+  - ID: 69
+    Kind: TypedefDefinition
+    Name: Callback
+    UnderlyingType:
+      Kind: PointerType
+      PointerSize: 8
+      PointeeType:
+        Kind: DefinedType
+        Definition: /TypeDefinitions/68-CABIFunctionDefinition
+  - ID: 70
+    Kind: TypedefDefinition
+    Name: Scalar
+    UnderlyingType:
+      Kind: PrimitiveType
+      PrimitiveKind: Signed
+      Size: 4
+  - ID: 71
+    Kind: StructDefinition
+    Name: Holder
+    Size: 8
+    Fields:
+      - Offset: 0
+        Type:
+          Kind: DefinedType
+          Definition: /TypeDefinitions/69-TypedefDefinition
+  - ID: 72
+    Kind: StructDefinition
+    Name: Node
+    Size: 8
+    Fields:
+      - Offset: 0
+        Type:
+          Kind: DefinedType
+          Definition: /TypeDefinitions/73-TypedefDefinition
+  - ID: 73
+    Kind: TypedefDefinition
+    Name: NodePointer
+    UnderlyingType:
+      Kind: PointerType
+      PointerSize: 8
+      PointeeType:
+        Kind: DefinedType
+        Definition: /TypeDefinitions/72-StructDefinition

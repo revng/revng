@@ -1,5 +1,10 @@
 # One lit test per line, relative to this directory. Read by CMakeLists.txt;
 # check-conventions fails on a test carrying a RUN line that is missing here.
+canonicalize/switch-composed-selector.S
+canonicalize/switch-disjoint-ranges.S
+canonicalize/switch-jump-table.S
+canonicalize/switch-masked-index.S
+canonicalize/switch-shared-targets.S
 clift/attributes/c-attribute-list.mlir
 clift/attributes/c-dialect.mlir
 clift/attributes/data-model.mlir
@@ -501,12 +506,16 @@ llvm-passes/remove-extractvalues.ll
 llvm-passes/remove-ids-artifacts.ll
 llvm-passes/scope-graph-dumper.ll
 llvm-passes/select-scope.ll
+llvm-passes/simplify-cfg-switch-selector.ll
+llvm-passes/simplify-comparisons-masks.ll
 llvm-passes/simplify-comparisons.ll
 llvm-passes/slim-down-helpers-module.ll
 llvm-passes/split-exponential-dataflow.ll
 llvm-passes/split-struct-phis.ll
 llvm-passes/switch-to-statements.ll
+llvm-passes/type-shrinking-debug.ll
 llvm-passes/type-shrinking-flags.ll
+llvm-passes/type-shrinking-operands.ll
 llvm-passes/type-shrinking-ranges.ll
 llvm-passes/type-shrinking-widths.ll
 llvm-passes/type-shrinking.ll
@@ -515,5 +524,7 @@ model/drop-types/DropStructField.yml
 model/drop-types/DropViaPointer.yml
 model/drop-types/UnionCascade.yml
 model/drop-types/UnionPartialDrop.yml
+model/edit-c-type/same-name.yml
+model/import-binary/dwarf-pointer-sizes.yml
 model/import-binary/pe-exports.yml
 model/import-binary/pe-headers.yml

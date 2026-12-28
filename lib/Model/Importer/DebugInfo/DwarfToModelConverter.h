@@ -15,10 +15,12 @@ class DwarfToModelConverter : public BinaryImporterHelper {
 private:
   DwarfImporter &Importer;
   TupleTree<model::Binary> &Model;
+  uint64_t ModelPointerSize = 0;
   size_t Index;
   size_t AltIndex;
   size_t TypesWithIdentityCount;
   llvm::DWARFContext &Context;
+  std::map<const llvm::DWARFUnit *, uint64_t> UnitPointerSizes;
   std::map<size_t, const model::TypeDefinition *> Placeholders;
   std::set<const model::TypeDefinition *> InvalidPrimitives;
   std::set<const llvm::DWARFDie *> InProgressDies;
@@ -34,6 +36,8 @@ public:
   void run();
 
 private:
+  uint64_t getUnitPointerSize(const llvm::DWARFUnit &Unit);
+
   model::ABI::Values
   getABI(llvm::dwarf::CallingConvention CC = llvm::dwarf::DW_CC_normal) const;
 

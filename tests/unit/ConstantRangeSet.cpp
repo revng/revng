@@ -67,3 +67,31 @@ BOOST_AUTO_TEST_CASE(TestEnumerate) {
     dbg << "\n";
   }
 }
+
+BOOST_AUTO_TEST_CASE(TestDiscreteValues) {
+  // Exhaust every subset of i3, including empty/full sets and the maximum.
+  for (unsigned Mask = 0; Mask < 256; ++Mask) {
+    APIntVector Values;
+    ConstantRangeSet Expected(3, false);
+    for (unsigned Value = 0; Value < 8; ++Value) {
+      if ((Mask & (1U << Value)) == 0)
+        continue;
+      llvm::APInt Integer(3, Value);
+      Values.push_back(Integer);
+      Values.push_back(Integer);
+      Expected = Expected | ConstantRangeSet(llvm::ConstantRange(Integer));
+    }
+    // Deliberately unsorted, with duplicates.
+    std::reverse(Values.begin(), Values.end());
+    auto Actual = ConstantRangeSet::fromValues(3, std::move(Values));
+    revng_check(Actual == Expected);
+    revng_check(Actual.size() == Expected.size());
+  }
+
+  // Compare unsigned values beyond the host's integer width.
+  llvm::APInt Maximum = llvm::APInt::getMaxValue(128);
+  APIntVector Values{ Maximum, llvm::APInt(128, 0), Maximum - 1 };
+  ConstantRangeSet Expected(llvm::ConstantRange(Maximum - 1,
+                                                llvm::APInt(128, 1)));
+  revng_check(ConstantRangeSet::fromValues(128, std::move(Values)) == Expected);
+}

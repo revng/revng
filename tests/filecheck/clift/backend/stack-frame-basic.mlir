@@ -4,14 +4,20 @@
 
 // RUN: %root/bin/revng clift-opt --emit-c=inline-stack-frame %s -o /dev/null | FileCheck %s --check-prefix=INLINE
 // RUN: %root/bin/revng clift-opt --emit-c %s -o /dev/null | FileCheck %s --check-prefix=PLAIN
+// RUN: tar -cf %t.input.tar --transform='s;.*;/function/0x1000:Code_x86_64;' %s
+// RUN: echo 'emission-mode: editable' > %t.config.yml
+// RUN: %root/bin/revng pipeline run-pipe emit-c --tar -s %t.config.yml %S/stack-frame-model.yml %t.input.tar %t.inline.tar
+// RUN: tar -xOf %t.inline.tar | %root/bin/revng ptml | FileCheck %s --check-prefix=INLINE --implicit-check-not=_STARTS_AT
+// RUN: %root/bin/revng pipeline run-pipe emit-c --tar %S/stack-frame-model.yml %t.input.tar %t.plain.tar
+// RUN: tar -xOf %t.plain.tar | %root/bin/revng ptml | FileCheck %s --check-prefix=PLAIN
 
 !void = !clift.void
 !int32 = !clift.int<signed 4>
 
 !frame = !clift.struct<
-  "/type-definition/0-StructDefinition" as "frame" : size(8) {
-    "/struct-field/0-StructDefinition/0" as "a" : offset(0) !int32,
-    "/struct-field/0-StructDefinition/4" as "b" : offset(4) !int32
+  "/type-definition/0-StructDefinition" as "frame" : size(20) {
+    "/struct-field/0-StructDefinition/4" as "a" : offset(4) !int32,
+    "/struct-field/0-StructDefinition/12" as "b" : offset(12) !int32
   }
 >
 
@@ -25,15 +31,20 @@
   "/type-definition/1001-CABIFunctionDefinition" : !void()
 >
 
-module attributes {clift.module} {
+module attributes {clift.module, clift.data_model = #clift.data_model<pointer = 8>} {
   clift.func @f<!f>() attributes {
     handle = "/function/0x1000:Code_x86_64"
   } {
     // The stack-frame local gets its struct type inlined.
     //
-    // INLINE:      struct _PACKED _SIZE(8) frame {
-    // INLINE-NEXT:   int32_t a _STARTS_AT(0);
-    // INLINE-NEXT:   int32_t b _STARTS_AT(4);
+    // Leading, interior and trailing padding preserve the layout even when
+    // the function's stack frame is inlined in editable mode.
+    // INLINE:      struct _PACKED _SIZE(20) frame {
+    // INLINE-NEXT:   uint8_t padding_at_0[4];
+    // INLINE-NEXT:   int32_t a;
+    // INLINE-NEXT:   uint8_t padding_at_8[4];
+    // INLINE-NEXT:   int32_t b;
+    // INLINE-NEXT:   uint8_t padding_at_16[4];
     // INLINE-NEXT: } frame_var;
     %frame = clift.local : !frame attributes {
       handle = "/stack-frame-variable/0x1000:Code_x86_64",

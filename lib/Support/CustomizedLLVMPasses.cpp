@@ -12,6 +12,8 @@ using namespace llvm;
 
 //
 // Customized version of SimplifyCFG, with a different set of default options.
+// Keep switch selectors recognizable instead of rotating them for code
+// lowering.
 //
 
 class SimplifyCFGWithHoistAndSinkPass : public FunctionPass {
@@ -25,6 +27,8 @@ public:
     FunctionPassManager FPM;
     FPM.addPass(SimplifyCFGPass(SimplifyCFGOptions()
                                   .convertSwitchRangeToICmp(true)
+                                  .reduceSwitchRange(false)
+                                  .foldRangeChecksIntoSwitches(true)
                                   .hoistCommonInsts(true)
                                   .sinkCommonInsts(true)));
 

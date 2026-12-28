@@ -296,6 +296,8 @@ branches:
             - instsimplify # folds constant conditions for the next simplify-cfg
             - simplify-cfg-with-hoist-and-sink
             - dse
+            # Merge duplicates before InstCombine applies single-use folds.
+            - early-cse
             - instcombine
             - remove-extractvalues
             - sroa
@@ -321,6 +323,7 @@ branches:
             - simplify-cfg-with-hoist-and-sink
             - early-type-shrinking
             - type-shrinking
+            - simplify-comparisons
             - early-cse
             - instsimplify
             - gvn

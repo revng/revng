@@ -623,7 +623,9 @@ void CFGAnalyzer::runOptimizationPipeline(llvm::Function *F) {
     FPM.addPass(RemoveNewPCCallsPass());
     FPM.addPass(RemoveHelperCallsPass(Globals.spReg()));
     FPM.addPass(PromoteGlobalToLocalPass());
-    FPM.addPass(SimplifyCFGPass());
+    FPM.addPass(SimplifyCFGPass(SimplifyCFGOptions()
+                                  .reduceSwitchRange(false)
+                                  .foldRangeChecksIntoSwitches(true)));
     FPM.addPass(SROAPass(SROAOptions::ModifyCFG));
     FPM.addPass(EarlyCSEPass(true));
     FPM.addPass(JumpThreadingPass());
@@ -638,7 +640,9 @@ void CFGAnalyzer::runOptimizationPipeline(llvm::Function *F) {
     FPM.addPass(UnreachableBlockElimPass());
     FPM.addPass(InstCombinePass());
     FPM.addPass(EarlyCSEPass(true));
-    FPM.addPass(SimplifyCFGPass());
+    FPM.addPass(SimplifyCFGPass(SimplifyCFGOptions()
+                                  .reduceSwitchRange(false)
+                                  .foldRangeChecksIntoSwitches(true)));
     FPM.addPass(MergedLoadStoreMotionPass());
     FPM.addPass(GVNPass());
 

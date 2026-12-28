@@ -348,15 +348,12 @@ define i64 @undef_incoming(i1 %c, i8 %x) {
   ret i64 %r
 }
 
-; The unused division still executes, so it demands every bit of its divisor.
-; Narrowing %d to the bits the live trunc demands would drop the nonzero bit
-; and divide by zero, so %d stays wide and nothing is rewritten.
+; Remove the unused division before shrinking its divisor. Otherwise the
+; lost nonzero bit could make the divisor zero.
 define i8 @unused_divisor(i64 %x) {
   ; RAW-LABEL: @unused_divisor(
-  ; RAW-NOT: or i8
-  ; RAW-NOT: udiv i8
-  ; RAW-NOT: udiv i16
-  ; RAW-NOT: udiv i32
+  ; RAW: or i8
+  ; RAW-NOT: udiv
   ; RAW: ret i8
   %d = or i64 %x, 256
   %unused = udiv i64 42, %d
@@ -364,13 +361,12 @@ define i8 @unused_divisor(i64 %x) {
   ret i8 %r
 }
 
-; A dead call chain keeps its producer wide, because every bit of the argument
-; reaches a call this pass does not remove. DCE drops the chain afterwards and
-; a later run then narrows %sum.
+; Remove a dead call chain before narrowing its producer.
 declare i64 @pure(i64 noundef) readnone nounwind willreturn
 define i8 @unused_calls(i64 %x) {
   ; RAW-LABEL: @unused_calls(
-  ; RAW-NOT: add i8
+  ; RAW: add i8
+  ; RAW-NOT: call
   ; RAW: ret i8
   %sum = add i64 %x, 1
   %unused = call i64 @pure(i64 %sum)
@@ -379,14 +375,14 @@ define i8 @unused_calls(i64 %x) {
   ret i8 %r
 }
 
-; A dead cycle leaves an instruction with flags without a plan. It still
-; receives the whole value of its operand, which only its bounds narrow, so its
-; nsw flag stays valid.
+; Remove whole dead cycles, including flagged users of a live producer.
 define i32 @dead_flagged_user(i32 %x, i1 %continue) {
   ; RAW-LABEL: @dead_flagged_user(
   ; RAW: %[[MASKED:[^ ]+]] = and i8 {{.*}}, 3
-  ; RAW: %[[WIDE:[^ ]+]] = zext i8 %[[MASKED]] to i32
-  ; RAW-NEXT: sub nsw i32 0, %[[WIDE]]
+  ; RAW-NOT: sub
+  ; RAW-NOT: phi
+  ; RAW-NOT: add
+  ; RAW: ret i32
 entry:
   %masked = and i32 %x, 3
   %negated = sub nsw i32 0, %masked
@@ -399,14 +395,12 @@ exit:
   ret i32 %masked
 }
 
-; `and` with 0 demands no bit of %u, but %u is still rebuilt, so that it drops
-; its nsw flag. Kept as it is, it would receive %p narrowed to the 8 bits %low
-; demands, and shift out bits that disagree with its sign bit.
+; Remove zero-demand instructions, even if they have uses. Keep the store.
 define i8 @zero_demand_flags(i64 %x, i64 %y, ptr %out) {
   ; RAW-LABEL: @zero_demand_flags(
-  ; RAW-NOT: nsw
-  ; RAW: shl i64 %{{[^ ]+}}, 56
-  ; RAW-NOT: nsw
+  ; RAW: add i8
+  ; RAW-NOT: shl
+  ; RAW: store i64 0, ptr %out
   ; RAW: ret i8
   %p = add i64 %x, %y
   %low = trunc i64 %p to i8

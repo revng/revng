@@ -1,0 +1,108 @@
+#
+# This file is distributed under the MIT License. See LICENSE.md for details.
+#
+# Missing pointer sizes come from the owning unit, even when it disagrees
+# with the ELF architecture. An explicit size overrides the unit's size.
+# The pointer DIE is at unit-relative offset 12 in each compilation unit.
+#
+# RUN: yaml2obj %s -o %t.elf
+# RUN: %root/bin/revng quick analyze --analyses=parse-binary %t.elf -o %t.model.yml -- --debug-log=dwarf-importer 2> %t.log
+# RUN: FileCheck %s < %t.model.yml
+# RUN: FileCheck %s --check-prefix=LOG < %t.log
+# RUN: yaml2obj %s -DLOCAL_SIZE=2 -o %t.invalid.elf
+# RUN: %root/bin/revng quick analyze --analyses=parse-binary %t.invalid.elf -o %t.invalid.yml -- --debug-log=dwarf-importer 2> %t.invalid.log
+# RUN: FileCheck %s --check-prefix=INVALID < %t.invalid.yml
+# RUN: FileCheck %s --check-prefix=INVALID-LOG < %t.invalid.log
+
+# CHECK:      Name: unit8_pointer
+# CHECK-NEXT: UnderlyingType:
+# CHECK-NEXT:   Kind: PointerType
+# CHECK-NEXT:   PointerSize: 8
+# CHECK:      Name: unit4_pointer
+# CHECK-NEXT: UnderlyingType:
+# CHECK-NEXT:   Kind: PointerType
+# CHECK-NEXT:   PointerSize: 4
+# CHECK:      Name: local_pointer
+# CHECK-NEXT: UnderlyingType:
+# CHECK-NEXT:   Kind: PointerType
+# CHECK-NEXT:   PointerSize: 4
+
+# LOG: Pointer size from DWARF (4) differs from the pointer size of the architecture (8); using the former
+# LOG: Pointer size from DW_AT_byte_size (4) differs from the unit address size (8); using the former
+
+# INVALID: Name: unit8_pointer
+# INVALID: Name: unit4_pointer
+# Rejected pointer types leave their typedef pointing to void.
+# INVALID:      Name: local_pointer
+# INVALID-NEXT: UnderlyingType:
+# INVALID-NEXT:   Kind: PrimitiveType
+# INVALID-NEXT:   PrimitiveKind: Void
+# INVALID-NEXT:   Size: 0
+# INVALID-LOG: Pointer size is neither 4 nor 8 bytes
+
+---
+!ELF
+FileHeader:
+  Class: ELFCLASS64
+  Data: ELFDATA2LSB
+  Type: ET_EXEC
+  Machine: EM_X86_64
+DWARF:
+  debug_abbrev:
+    - Table:
+        - Code: 1
+          Tag: DW_TAG_compile_unit
+          Children: DW_CHILDREN_yes
+        - Code: 2
+          Tag: DW_TAG_pointer_type
+          Children: DW_CHILDREN_no
+        - Code: 3
+          Tag: DW_TAG_typedef
+          Children: DW_CHILDREN_no
+          Attributes:
+            - Attribute: DW_AT_name
+              Form: DW_FORM_string
+            - Attribute: DW_AT_type
+              Form: DW_FORM_ref4
+        - Code: 4
+          Tag: DW_TAG_pointer_type
+          Children: DW_CHILDREN_no
+          Attributes:
+            - Attribute: DW_AT_byte_size
+              Form: DW_FORM_data1
+  debug_info:
+    - Version: 4
+      AbbrevTableID: 0
+      AddrSize: 8
+      Entries:
+        - AbbrCode: 1
+        - AbbrCode: 2
+        - AbbrCode: 3
+          Values:
+            - CStr: unit8_pointer
+            - Value: 12
+        - AbbrCode: 0
+    - Version: 4
+      AbbrevTableID: 0
+      AddrSize: 4
+      Entries:
+        - AbbrCode: 1
+        - AbbrCode: 2
+        - AbbrCode: 3
+          Values:
+            - CStr: unit4_pointer
+            - Value: 12
+        - AbbrCode: 0
+    - Version: 4
+      AbbrevTableID: 0
+      AddrSize: 8
+      Entries:
+        - AbbrCode: 1
+        - AbbrCode: 4
+          Values:
+            - Value: [[LOCAL_SIZE=4]]
+        - AbbrCode: 3
+          Values:
+            - CStr: local_pointer
+            - Value: 12
+        - AbbrCode: 0

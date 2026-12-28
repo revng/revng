@@ -456,3 +456,75 @@ else:
   %loaded = load i64, ptr %loc
   ret i64 %loaded
 }
+
+; =====================================================================
+; A read+write call with a single use, emitted after a read it clobbers.
+; =====================================================================
+
+declare i32 @rw_func_i32(ptr) memory(readwrite) nounwind willreturn
+
+; The call and the load are both inlined into the add, so C is free to
+; evaluate the load first, while the binary calls and only then loads. The
+; call has to be picked so that it becomes a statement of its own, before
+; the load.
+;
+; CHECK-LABEL: define i32 @call_rw_one_use_clobbers_read_in_same_expression(
+; CHECK: [[ALLOCA:%.*]] = alloca i32
+; CHECK: [[CALL:%.*]] = call i32 @rw_func_i32(ptr %p)
+; CHECK-NEXT: store i32 [[CALL]], ptr [[ALLOCA]]
+; CHECK-NEXT: %load = load i32, ptr %p
+
+define i32 @call_rw_one_use_clobbers_read_in_same_expression(ptr %p) {
+  %call = call i32 @rw_func_i32(ptr %p)
+  %load = load i32, ptr %p
+  %add = add i32 %load, %call
+  ret i32 %add
+}
+
+; Same hazard without the shared expression: the load is picked and emitted
+; as a statement, and the call is only emitted later, at %shl. That puts the
+; read before the call, the opposite of the binary. The call has to be picked
+; too, and before the load.
+;
+; CHECK-LABEL: define i32 @call_rw_one_use_clobbers_read_emitted_before(
+; CHECK: [[ALLOCA2:%.*]] = alloca i32
+; CHECK: [[CALL2:%.*]] = call i32 @rw_func_i32(ptr %p)
+; CHECK-NEXT: store i32 [[CALL2]], ptr [[ALLOCA2]]
+; CHECK-NEXT: %load = load i32, ptr %p
+
+define i32 @call_rw_one_use_clobbers_read_emitted_before(ptr %p, ptr %q) {
+  %call = call i32 @rw_func_i32(ptr %p)
+  %load = load i32, ptr %p
+  %shl = shl i32 %call, 3
+  %cmp = icmp slt i32 %load, %shl
+  store i32 0, ptr %p
+  store i32 %shl, ptr %q
+  %sub = sub i32 %load, %shl
+  %r = select i1 %cmp, i32 -1, i32 %sub
+  ret i32 %r
+}
+
+; The call's only use is in a block that is reached only when %c holds. Left
+; inline, a call that may write memory would be emitted inside `then`, so it
+; would not run at all on the other path. Being in another block at all is
+; enough to pick it: it could equally end up inside a loop, and run once per
+; iteration.
+;
+; CHECK-LABEL: define i32 @call_rw_one_use_in_another_block(
+; CHECK: [[ALLOCA3:%.*]] = alloca i32
+; CHECK: [[CALL3:%.*]] = call i32 @rw_func_i32(ptr %p)
+; CHECK-NEXT: store i32 [[CALL3]], ptr [[ALLOCA3]]
+
+define i32 @call_rw_one_use_in_another_block(ptr %p, i1 %c) {
+entry:
+  %call = call i32 @rw_func_i32(ptr %p)
+  br i1 %c, label %then, label %else
+
+then:
+  %load = load i32, ptr %p
+  %add = add i32 %load, %call
+  ret i32 %add
+
+else:
+  ret i32 0
+}

@@ -297,6 +297,24 @@ revng_add_test(NAME test_tuple_tree_generator COMMAND test_tuple_tree_generator)
 set_tests_properties(test_tuple_tree_generator PROPERTIES LABELS "unit")
 
 #
+# test_function_type
+#
+
+revng_add_test_executable(test_function_type "${SRC}/FunctionType.cpp")
+target_compile_definitions(test_function_type PRIVATE "BOOST_TEST_DYN_LINK=1")
+target_include_directories(test_function_type PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(
+  test_function_type
+  revngABI
+  revngModel
+  revngSupport
+  revngUnitTestHelpers
+  Boost::unit_test_framework
+  ${LLVM_LIBRARIES})
+revng_add_test(NAME test_function_type COMMAND test_function_type)
+set_tests_properties(test_function_type PROPERTIES LABELS "unit;abi")
+
+#
 # test_register_state_deductions
 #
 

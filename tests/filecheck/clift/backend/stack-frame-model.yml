@@ -1,0 +1,15 @@
+#
+# This file is distributed under the MIT License. See LICENSE.md for details.
+#
+
+Architecture: x86_64
+DefaultABI: SystemV_x86_64
+TypeDefinitions:
+  - ID: 1001
+    Kind: CABIFunctionDefinition
+    ABI: SystemV_x86_64
+Functions:
+  - Entry: "0x1000:Code_x86_64"
+    Prototype:
+      Kind: DefinedType
+      Definition: /TypeDefinitions/1001-CABIFunctionDefinition

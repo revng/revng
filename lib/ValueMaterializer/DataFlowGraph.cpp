@@ -8,6 +8,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/Support/GraphWriter.h"
 
+#include "revng/Model/FunctionTags.h"
 #include "revng/ValueMaterializer/DataFlowGraph.h"
 
 using namespace llvm;
@@ -17,6 +18,11 @@ using range_size_t = uint64_t;
 static Logger &Log = ValueMaterializerLogger;
 
 const range_size_t MaxMaterializedValues = (1 << 16);
+
+static bool isSupportedIntrinsic(Intrinsic::ID ID) {
+  return ID == Intrinsic::bswap or ID == Intrinsic::fshl
+         or ID == Intrinsic::fshr;
+}
 
 template<typename Range>
 using RangeValueType = std::decay_t<decltype(*std::declval<Range>().begin())>;
@@ -176,15 +182,22 @@ DataFlowGraph::processValue(Value *V, Limits Limits) {
       auto *False = Select->getFalseValue();
       NewNode->addSuccessor(rc_recur processValue(False, Limits));
     }
-  } else if (isa<GlobalVariable>(V) or isa<Argument>(V)) {
-    // Ignore operands
+  } else if (auto *Global = dyn_cast<GlobalVariable>(V)) {
+    // Materialization runs before segment getters are inlined.
+    revng_assert(not FunctionTags::SegmentGlobal.isTagOf(Global));
+  } else if (isa<Argument>(V)) {
+    // Ignore operands.
   } else if (auto *Call = dyn_cast<CallBase>(V)) {
-    // Stop at calls, except for bswap
+    // Resolve segment getters and follow the supported intrinsics.
     if (auto *Callee = getCalledFunction(Call)) {
-      if (Callee->getIntrinsicID() == Intrinsic::bswap
-          or Callee->getIntrinsicID() == Intrinsic::fshl) {
-        auto *Operand = Call->getArgOperand(0);
-        NewNode->addSuccessor(rc_recur processValue(Operand, Limits));
+      if (FunctionTags::SegmentGlobalGetter.isTagOf(Callee)) {
+        MetaAddress Address = extractSegmentKeyFromMetadata(*Callee);
+        // TODO: Preserve the epoch and address space instead of discarding
+        // them here. This likely requires extending MaterializedValue.
+        NewNode->Value = ConstantInt::get(V->getType(), Address.address());
+      } else if (isSupportedIntrinsic(Callee->getIntrinsicID())) {
+        for (Value *Operand : Call->args())
+          NewNode->addSuccessor(rc_recur processValue(Operand, Limits));
       }
     }
   } else if (auto *U = dyn_cast<User>(V)) {
@@ -237,8 +250,8 @@ materialize(MemoryOracle &MO,
   } else if (auto *Call = dyn_cast<CallBase>(Operation)) {
     auto *Callee = getCalledFunction(Call);
     revng_assert(Callee != nullptr);
-    revng_assert(Callee->getIntrinsicID() == Intrinsic::bswap
-                 or Callee->getIntrinsicID() == Intrinsic::fshl);
+    revng_assert(isSupportedIntrinsic(Callee->getIntrinsicID()));
+    revng_assert(Operands.size() == Call->arg_size());
   } else {
     revng_assert(UserOperation->getNumOperands() == Operands.size());
   }
@@ -247,9 +260,20 @@ materialize(MemoryOracle &MO,
     // Integer constant
     return MaterializedValue::fromConstant(C);
   } else if (auto *C = dyn_cast<ConstantExpr>(Operation)) {
-    // Handle casts
-    revng_assert(C->getNumOperands() == 1 and C->isCast());
-    return Operands[0];
+    // Rebuild constant expressions from their materialized operands.
+    // IntToPtr preserves our integer representation of pointers. Other casts
+    // must still apply their destination width when folding below.
+    if (C->getOpcode() == Instruction::IntToPtr)
+      return Operands[0];
+    SmallVector<Constant *, 4> Constants;
+    for (auto [Index, Operand] : llvm::enumerate(Operands)) {
+      if (Operand.hasSymbol() or Operand.isMutable())
+        return MaterializedValue::invalid();
+      Constants.push_back(Operand.toConstant(C->getOperand(Index)->getType()));
+    }
+    if (auto *Folded = dyn_cast<ConstantInt>(C->getWithOperands(Constants)))
+      return MaterializedValue::fromConstant(Folded);
+    return MaterializedValue::invalid();
   } else if (auto *Load = dyn_cast<LoadInst>(Operation)) {
     // Handle loads
 
@@ -259,14 +283,6 @@ materialize(MemoryOracle &MO,
 
     unsigned LoadSize = Load->getType()->getIntegerBitWidth() / 8;
     return Operands[0].load(MO, LoadSize);
-  } else if (auto *Call = dyn_cast<CallInst>(Operation)) {
-    // Handle bswap and fshl.
-    Function *Callee = getCalledFunction(Call);
-    revng_assert(Callee != nullptr
-                 and (Callee->getIntrinsicID() == Intrinsic::bswap
-                      or Callee->getIntrinsicID() == Intrinsic::fshl));
-
-    return Operands[0].byteSwap();
   } else if (auto *Instruction = dyn_cast<llvm::Instruction>(Operation)) {
     // Regular instruction, constant fold it
     return MaterializedValue::apply(Instruction, Operands);
@@ -278,7 +294,7 @@ materialize(MemoryOracle &MO,
 }
 
 RecursiveCoroutine<std::optional<MaterializedValues>>
-DataFlowGraph::materializeImpl(DataFlowGraph::Node *N,
+DataFlowGraph::materializeImpl(const DataFlowGraph::Node *N,
                                MemoryOracle &MO,
                                NodeValuesMap &Results) const {
   using namespace llvm;
@@ -325,7 +341,7 @@ DataFlowGraph::materializeImpl(DataFlowGraph::Node *N,
     revng_log(Log, "It's a phi-like: merge input ranges.");
 
     // For phi-likes, merge all the results of the successors
-    for (Node *Successor : N->successors()) {
+    for (const Node *Successor : N->successors()) {
       auto MaybeMaterialized = rc_recur materializeImpl(Successor, MO, Results);
       if (not MaybeMaterialized)
         rc_return std::nullopt;
@@ -347,7 +363,7 @@ DataFlowGraph::materializeImpl(DataFlowGraph::Node *N,
     MaterializedValuesVector.reserve(N->successorCount());
 
     // Build vector of ranges
-    for (Node *Successor : N->successors()) {
+    for (const Node *Successor : N->successors()) {
       auto MaybeMaterialized = rc_recur materializeImpl(Successor, MO, Results);
 
       if (not MaybeMaterialized) {

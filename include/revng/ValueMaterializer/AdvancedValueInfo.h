@@ -22,11 +22,11 @@ class DataFlowGraph;
 
 class AdvancedValueInfoMFI {
 public:
-  using LatticeElement = std::map<llvm::Instruction *, ConstantRangeSet>;
+  using LatticeElement = std::map<llvm::Value *, ConstantRangeSet>;
   using GraphType = const ControlFlowEdgesGraph *;
   using Label = const ControlFlowEdgesGraph::Node *;
   using ResultsMap = std::map<Label, mfp::MFPResult<LatticeElement>>;
-  using InstructionsSet = llvm::SmallPtrSetImpl<llvm::Instruction *>;
+  using ValuesSet = llvm::SmallPtrSetImpl<llvm::Value *>;
   using ExtraStateType = mfp::NoExtraState;
 
 private:
@@ -34,22 +34,15 @@ private:
   DataFlowRangeAnalysis &DFRA;
   const llvm::DominatorTree &DT;
   llvm::Instruction *Context;
-  llvm::SmallPtrSetImpl<llvm::Instruction *> &Instructions;
-  bool ZeroExtendConstraints = false;
+  ValuesSet &Values;
 
 public:
   AdvancedValueInfoMFI(llvm::LazyValueInfo &LVI,
                        DataFlowRangeAnalysis &DFRA,
                        const llvm::DominatorTree &DT,
                        llvm::Instruction *Context,
-                       InstructionsSet &Instructions,
-                       bool ZeroExtendConstraints) :
-    LVI(LVI),
-    DFRA(DFRA),
-    DT(DT),
-    Context(Context),
-    Instructions(Instructions),
-    ZeroExtendConstraints(ZeroExtendConstraints) {}
+                       ValuesSet &Values) :
+    LVI(LVI), DFRA(DFRA), DT(DT), Context(Context), Values(Values) {}
 
 public:
   LatticeElement combineValues(const LatticeElement &LHS,
@@ -68,24 +61,22 @@ public:
 
 static_assert(mfp::MonotoneFrameworkInstance<AdvancedValueInfoMFI>);
 
-/// \p DFG the data flow graph containing the instructions we're interested in.
+/// \p DFG the data flow graph containing the values we're interested in.
 /// \p Context the position in the function for the current query.
-std::tuple<
-  std::map<llvm::Instruction *, ConstantRangeSet>,
-  ControlFlowEdgesGraph,
-  std::map<const ForwardNode<ControlFlowEdgesNode> *,
-           mfp::MFPResult<std::map<llvm::Instruction *, ConstantRangeSet>>>>
+std::tuple<std::map<llvm::Value *, ConstantRangeSet>,
+           ControlFlowEdgesGraph,
+           std::map<const ForwardNode<ControlFlowEdgesNode> *,
+                    mfp::MFPResult<std::map<llvm::Value *, ConstantRangeSet>>>>
 runAVI(const DataFlowGraph &DFG,
        llvm::Instruction *Context,
        const llvm::DominatorTree &DT,
        llvm::LazyValueInfo &LVI,
-       DataFlowRangeAnalysis &DFRA,
-       bool ZeroExtendConstraints);
+       DataFlowRangeAnalysis &DFRA);
 
 template<>
 void mfp::dump(llvm::raw_ostream &Stream,
                unsigned Indent,
-               const std::map<llvm::Instruction *, ConstantRangeSet> &Element);
+               const std::map<llvm::Value *, ConstantRangeSet> &Element);
 
 template<>
 void mfp::dumpLabel(llvm::raw_ostream &Stream,

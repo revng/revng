@@ -199,34 +199,13 @@ void TypeDefinitionEmitter::emitClassDefinition(clift::ClassType Class,
                         .Kind = ptml::CTokenEmitter::EntityKind::Field,
                       });
 
-      if (IsStruct) {
-        // When the padding is not spelled out as fields, pin every field's
-        // offset with `_STARTS_AT` unconditionally: the generated field names
-        // encode their offset, so renaming one without the marker would
-        // silently move it. In the recompilable form the padding fields
-        // already fix the offsets, so only renamed fields carry the marker.
-        bool Pin = not Configuration.ExplicitPadding;
-        if (not Pin) {
-          // WARNING: this ignores `UnnamedStructFieldPrefix` configuration
-          //          field, user might have set!
-          //
-          // TODO: fix this once the configuration is obtained from the pipe
-          //       (new pipeline only).
-          model::Binary EmptyBinary{};
-          model::CNameBuilder UnconfiguredNB(EmptyBinary);
-          model::StructDefinition FakeStruct; // No model fields are read here.
-          model::StructField FakeField(Field.getOffset()); // Only `Offset`
-                                                           // read.
-          Pin = not UnconfiguredNB.isAutomaticName(FakeStruct,
-                                                   FakeField,
-                                                   Field.getName());
-        }
-        if (Pin) {
-          Tokens.emitSpace();
-          emitCAttributeList(clift::CAttributeListBuilder(Class.getContext())
-                               .setOrUpdate<"_STARTS_AT">(Field.getOffset())
-                               .getAttributeListOrNull());
-        }
+      if (IsStruct and not Configuration.ExplicitPadding) {
+        // Editable types need explicit offsets when padding is omitted.
+        // With padding fields, the C layout already preserves the offsets.
+        Tokens.emitSpace();
+        emitCAttributeList(clift::CAttributeListBuilder(Class.getContext())
+                             .setOrUpdate<"_STARTS_AT">(Field.getOffset())
+                             .getAttributeListOrNull());
       }
 
       Tokens.emitPunctuator(ptml::CTokenEmitter::Punctuator::Semicolon);
@@ -380,7 +359,11 @@ void TypeDefinitionEmitter::emitTypeTree(const TypeDependencyNode &Root,
   const TypeDependencyNode *NodeToSkip = nullptr;
   for (const auto *Node : llvm::depth_first(&Root)) {
     revng_assert(not Node->T.getHandle().empty());
-    if (Node->IsDefinition && Node->T.getHandle() == Configuration.TypeToOmit) {
+    // Typedefs, including function types, have only a declaration node.
+    // Preserve forward declarations only for types with a separate definition.
+    bool IsDefinition = Node->IsDefinition
+                        or not isSeparateDeclarationAllowed(Node->T);
+    if (IsDefinition and Node->T.getHandle() == Configuration.TypeToOmit) {
       revng_assert(NodeToSkip == nullptr,
                    "Multiple nodes with the same handle.");
       NodeToSkip = Node;

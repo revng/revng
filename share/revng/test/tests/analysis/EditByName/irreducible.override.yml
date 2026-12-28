@@ -1,0 +1,38 @@
+#
+# This file is distributed under the MIT License. See LICENSE.md for details.
+#
+---
+Architecture: x86_64
+Functions:
+  - Name: irreducible
+    Prototype:
+      Kind: DefinedType
+      Definition: "/TypeDefinitions/100000-CABIFunctionDefinition"
+TypeDefinitions:
+  - Kind: CABIFunctionDefinition
+    ID: 100000
+    ABI: SystemV_x86_64
+    ReturnType:
+      Kind: PrimitiveType
+      PrimitiveKind: Signed
+      Size: 8
+    Arguments:
+      - Index: 0
+        Type:
+          Kind: PointerType
+          PointerSize: 8
+          PointeeType:
+            Kind: PrimitiveType
+            PrimitiveKind: Unsigned
+            Size: 1
+            IsConst: true
+      - Index: 1
+        Type:
+          Kind: PrimitiveType
+          PrimitiveKind: Signed
+          Size: 8
+      - Index: 2
+        Type:
+          Kind: PrimitiveType
+          PrimitiveKind: Signed
+          Size: 8

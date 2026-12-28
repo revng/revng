@@ -4,6 +4,7 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/ConstantRange.h"
 #include "llvm/Support/raw_ostream.h"
@@ -134,6 +135,33 @@ public:
   }
 
 public:
+  /// Build the exact set of discrete values, merging adjacent values.
+  /// Sorting keeps construction O(n log n), even for disjoint singletons.
+  /// BitWidth also defines the width of an empty input.
+  static ConstantRangeSet fromValues(uint32_t BitWidth, APIntVector Values) {
+    for (const llvm::APInt &Value : Values)
+      revng_assert(Value.getBitWidth() == BitWidth);
+
+    llvm::sort(Values, [](const llvm::APInt &LHS, const llvm::APInt &RHS) {
+      return LHS.ult(RHS);
+    });
+    Values.erase(std::unique(Values.begin(), Values.end()), Values.end());
+
+    ConstantRangeSet Result(BitWidth, false);
+    for (const llvm::APInt &Value : Values) {
+      // Remove the previous interval's end when the next value adjoins it.
+      if (not Result.Bounds.empty() and Result.Bounds.back() == Value)
+        Result.Bounds.pop_back();
+      else
+        Result.Bounds.push_back(Value);
+
+      // An interval reaching the unsigned maximum has no closing bound.
+      if (not Value.isMaxValue())
+        Result.Bounds.push_back(Value + 1);
+    }
+    return Result;
+  }
+
   ConstantRangeSet complement() const {
     if (isEmptySet()) {
       return ConstantRangeSet(BitWidth, true);

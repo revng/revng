@@ -191,6 +191,15 @@ MaterializedValue RawBinaryView::load(const MetaAddress &Address,
   }
 }
 
+MaterializedValue RawBinaryView::loadConstant(const MetaAddress &Address,
+                                              unsigned LoadSize,
+                                              bool IsLittleEndian) const {
+  MaterializedValue Result = load(Address, LoadSize, IsLittleEndian);
+  if (Result.isMutable())
+    return MaterializedValue::invalid();
+  return Result;
+}
+
 std::pair<const model::Segment *, uint64_t>
 RawBinaryView::findOffsetInSegment(MetaAddress Address, uint64_t Size) const {
   const model::Segment *Match = nullptr;

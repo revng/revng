@@ -364,11 +364,32 @@ public:
     // initializers instead.
     CurrentPrecedence = OperatorPrecedence::Comma;
 
+    auto Struct = clift::unwrapped_dyn_cast<StructType>(E.getType());
+    uint64_t PreviousOffset = 0;
+
     Tokens.emitPunctuator(CTE::Punctuator::LeftBrace);
     for (auto [I, Initializer] : llvm::enumerate(E.getInitializers())) {
       if (I != 0) {
         Tokens.emitPunctuator(CTE::Punctuator::Comma);
         Tokens.emitSpace();
+      }
+
+      if (Struct) {
+        FieldAttr Field = Struct.getFields()[I];
+        // Padding fields are emitted in C but have no Clift initializer.
+        // A designator skips them without depending on their generated names.
+        if (Field.getOffset() != PreviousOffset) {
+          Tokens.emitOperator(CTE::Operator::Dot);
+          Tokens.emitIdentifier(Field.getName(),
+                                Field.getHandle(),
+                                CTE::EntityKind::Field,
+                                CTE::IdentifierKind::Reference);
+          Tokens.emitSpace();
+          Tokens.emitOperator(CTE::Operator::Equals);
+          Tokens.emitSpace();
+        }
+        PreviousOffset = Field.getOffset()
+                         + clift::getObjectSize(Field.getType());
       }
 
       rc_recur emitExpression(Initializer);

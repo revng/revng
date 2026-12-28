@@ -4,6 +4,44 @@
 
 Architecture: x86_64
 
+# Keep named functions before types so model comparison can anchor the
+# match before exploring structurally similar type definitions.
+Functions:
+  - Name: "stack_frame"
+    Prototype:
+      Kind: DefinedType
+      Definition: "/TypeDefinitions/7412439904038490792-RawFunctionDefinition"
+    StackFrame:
+      Type:
+        Kind: DefinedType
+        Definition: "/TypeDefinitions/17773669446801075323-StructDefinition"
+  - Name: "stack_frame_array"
+    Prototype:
+      Kind: DefinedType
+      Definition: "/TypeDefinitions/13776914522867493387-RawFunctionDefinition"
+    StackFrame:
+      Type:
+        Kind: DefinedType
+        Definition: "/TypeDefinitions/10059356012972557344-StructDefinition"
+  - Name: "stack_arguments_64"
+    Prototype:
+      Kind: DefinedType
+      Definition: "/TypeDefinitions/962527246414399901-RawFunctionDefinition"
+  - Name: "call_stack_arguments_64"
+    -StackFrame: ""
+    # TODO: once we have references in the CFG we can test the relationship with
+    #       the callee.
+  - Name: "stack_arguments_32"
+    Prototype:
+      Kind: DefinedType
+      Definition: "/TypeDefinitions/15643449473528100124-RawFunctionDefinition"
+    StackFrame:
+      Type:
+        Kind: DefinedType
+        Definition: "/TypeDefinitions/4125551533421568229-StructDefinition"
+# TODO: test indirect_call_stack_arguments_64 once we handle it
+# TODO: test array_stack_argument once we handle it
+
 TypeDefinitions:
   - # stack_frame prototype
     Kind: RawFunctionDefinition
@@ -49,38 +87,3 @@ TypeDefinitions:
     ID: 17628016926864895242
     # TODO: this should be 24, see source file for explanation
     Size: 20
-Functions:
-  - Name: "stack_frame"
-    Prototype:
-      Kind: DefinedType
-      Definition: "/TypeDefinitions/7412439904038490792-RawFunctionDefinition"
-    StackFrame:
-      Type:
-        Kind: DefinedType
-        Definition: "/TypeDefinitions/17773669446801075323-StructDefinition"
-  - Name: "stack_frame_array"
-    Prototype:
-      Kind: DefinedType
-      Definition: "/TypeDefinitions/13776914522867493387-RawFunctionDefinition"
-    StackFrame:
-      Type:
-        Kind: DefinedType
-        Definition: "/TypeDefinitions/10059356012972557344-StructDefinition"
-  - Name: "stack_arguments_64"
-    Prototype:
-      Kind: DefinedType
-      Definition: "/TypeDefinitions/962527246414399901-RawFunctionDefinition"
-  - Name: "call_stack_arguments_64"
-    -StackFrame: ""
-    # TODO: once we have references in the CFG we can test the relationship with
-    #       the callee.
-  - Name: "stack_arguments_32"
-    Prototype:
-      Kind: DefinedType
-      Definition: "/TypeDefinitions/15643449473528100124-RawFunctionDefinition"
-    StackFrame:
-      Type:
-        Kind: DefinedType
-        Definition: "/TypeDefinitions/4125551533421568229-StructDefinition"
-# TODO: test indirect_call_stack_arguments_64 once we handle it
-# TODO: test array_stack_argument once we handle it

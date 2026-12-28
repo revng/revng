@@ -8,12 +8,15 @@ bool init_unit_test();
 
 #include "llvm/Analysis/Passes.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Transforms/Scalar.h"
 
 #include "revng/ADT/Queue.h"
+#include "revng/Model/FunctionTags.h"
 #include "revng/Support/Debug.h"
 #include "revng/Support/IRHelpers.h"
 #include "revng/UnitTestHelpers/LLVMTestHelpers.h"
@@ -174,6 +177,252 @@ static MaterializedValue aI64(uint64_t Value) {
   return MaterializedValue::fromConstant(APInt(64, Value));
 }
 
+BOOST_AUTO_TEST_CASE(TestFunnelShiftConstants) {
+  LLVMContext C;
+  auto M = loadModule(C, "ret void");
+  auto *Return = M->getFunction("main")->getEntryBlock().getTerminator();
+  IRBuilder<> Builder(Return);
+  MockupMemoryOracle MO(M->getDataLayout());
+
+  struct TestCase {
+    Intrinsic::ID ID;
+    unsigned Width;
+    uint64_t Left;
+    uint64_t Right;
+    uint64_t Shift;
+    uint64_t Expected;
+  };
+  // Distinct inputs distinguish funnel shifts from rotations and byte swaps.
+  // Shifts by zero, the width, and more than the width exercise modulo rules.
+  TestCase Cases[] = { { Intrinsic::fshl, 8, 0x12, 0xab, 3, 0x95 },
+                       { Intrinsic::fshr, 8, 0x12, 0xab, 3, 0x55 },
+                       { Intrinsic::fshl, 8, 0x12, 0xab, 0, 0x12 },
+                       { Intrinsic::fshr, 8, 0x12, 0xab, 0, 0xab },
+                       { Intrinsic::fshl, 8, 0x12, 0xab, 8, 0x12 },
+                       { Intrinsic::fshr, 8, 0x12, 0xab, 8, 0xab },
+                       { Intrinsic::fshl, 8, 0x12, 0xab, 11, 0x95 },
+                       { Intrinsic::fshr, 8, 0x12, 0xab, 11, 0x55 },
+                       { Intrinsic::fshl, 8, 0x81, 0x81, 1, 0x03 },
+                       { Intrinsic::fshr, 8, 0x81, 0x81, 1, 0xc0 },
+                       { Intrinsic::fshl, 64, 0x401000, 112, 61, 14 } };
+  for (const auto &Test : Cases) {
+    auto *Type = Builder.getIntNTy(Test.Width);
+    auto *Callee = Intrinsic::getDeclaration(M.get(), Test.ID, { Type });
+    auto *Call = Builder.CreateCall(Callee,
+                                    { ConstantInt::get(Type, Test.Left),
+                                      ConstantInt::get(Type, Test.Right),
+                                      ConstantInt::get(Type, Test.Shift) });
+    auto DFG = DataFlowGraph::fromValue(Call, {});
+    auto Values = DFG.materialize(DFG.getEntryNode(), MO);
+    revng_check(Values and Values->size() == 1);
+    revng_check((*Values)[0].value() == APInt(Test.Width, Test.Expected));
+  }
+}
+
+BOOST_AUTO_TEST_CASE(TestFunnelShiftBinding) {
+  LLVMContext C;
+  auto M = loadModule(C, "ret void");
+  auto *Return = M->getFunction("main")->getEntryBlock().getTerminator();
+  IRBuilder<> Builder(Return);
+  Value *Input = Builder.CreateLoad(Builder.getInt64Ty(),
+                                    M->getGlobalVariable("rdi", true));
+  auto *Callee = Intrinsic::getDeclaration(M.get(),
+                                           Intrinsic::fshl,
+                                           { Builder.getInt64Ty() });
+  auto *Call = Builder.CreateCall(Callee,
+                                  { Builder.getInt64(0x401000),
+                                    Input,
+                                    Builder.getInt64(61) });
+  auto DFG = DataFlowGraph::fromValue(Call, {});
+  const DataFlowGraph::Node *InputNode = nullptr;
+  for (const auto *Node : DFG.nodes())
+    if (Node->Value == Input)
+      InputNode = Node;
+  revng_check(InputNode != nullptr);
+  MockupMemoryOracle MO(M->getDataLayout());
+  // LLVM rescales address-based switches with a rotate. The varying input
+  // can be the second argument after simplifying the shifted-off low bits.
+  for (uint64_t Index : { 0, 1, 4, 10, 14 }) {
+    auto Result = DFG.bindAndMaterialize(DFG.getEntryNode(),
+                                         InputNode,
+                                         MO,
+                                         APInt(64, Index * 8));
+    revng_check(Result and *Result == aI64(Index));
+  }
+
+  SmallVector<MaterializedValue> Operands{ aI64(0x401000),
+                                           aI64(112),
+                                           aI64(61) };
+  for (unsigned Index = 0; Index < Operands.size(); ++Index) {
+    auto Original = Operands[Index];
+    Operands[Index] = MaterializedValue::fromMutable(Original.value());
+    auto Result = MaterializedValue::apply(Call, Operands);
+    revng_check(Result.isValid() and Result.isMutable());
+    revng_check(Result.value() == APInt(64, 14));
+    Operands[Index] = MaterializedValue::fromSymbol("unknown",
+                                                    Original.value());
+    revng_check(not MaterializedValue::apply(Call, Operands).isValid());
+    Operands[Index] = Original;
+  }
+}
+
+BOOST_AUTO_TEST_CASE(TestBindAndMaterialize) {
+  LLVMContext C;
+  auto M = loadModule(C, R"LLVM(
+    %selector = load i64, ptr @rdi
+    %offset = shl i64 %selector, 3
+    %address = add i64 %offset, 4096
+    %pointer = inttoptr i64 %address to ptr
+    %loaded = load i64, ptr %pointer
+    %result = add i64 %loaded, %selector
+    ret void
+  )LLVM");
+  Function *F = M->getFunction("main");
+  auto *Selector = instructionByName(F, "selector");
+  auto *Result = instructionByName(F, "result");
+  auto DFG = DataFlowGraph::fromValue(Result, {});
+  DataFlowGraph::Node *Input = nullptr;
+  for (auto *Node : DFG.nodes())
+    if (Node->Value == Selector)
+      Input = Node;
+  revng_check(Input != nullptr);
+
+  MockupMemoryOracle MO(M->getDataLayout());
+  for (uint64_t Value : { 1, 2, 5 }) {
+    auto Materialized = DFG.bindAndMaterialize(DFG.getEntryNode(),
+                                               Input,
+                                               MO,
+                                               APInt(64, Value));
+    revng_check(Materialized.has_value());
+    revng_check(*Materialized == aI64(42 + Value));
+    revng_check(not Input->UseOracle);
+    revng_check(not Input->OracleRange.has_value());
+  }
+
+  // The output is explicit: the same binding can evaluate an intermediate.
+  const DataFlowGraph::Node *Offset = nullptr;
+  for (auto *Node : DFG.nodes())
+    if (Node->Value == instructionByName(F, "offset"))
+      Offset = Node;
+  revng_check(Offset != nullptr);
+  auto Materialized = DFG.bindAndMaterialize(Offset, Input, MO, APInt(64, 2));
+  revng_check(Materialized and *Materialized == aI64(16));
+
+  // A fixed input can be ruled out by a constraint on the result.
+  DFG.getEntryNode()->OracleRange = ConstantRange(APInt(64, 100));
+  revng_check(not DFG.bindAndMaterialize(DFG.getEntryNode(),
+                                         Input,
+                                         MO,
+                                         APInt(64, 1)));
+  revng_check(not Input->UseOracle);
+  revng_check(not Input->OracleRange.has_value());
+}
+
+BOOST_AUTO_TEST_CASE(TestSegmentGetter) {
+  LLVMContext C;
+  auto M = loadModule(C, "ret void");
+  auto Address = MetaAddress::fromString("0x402000:Generic64");
+  auto Pool = FunctionTags::SegmentGlobalGetter.getPool(*M);
+  Function *Getter = Pool.get(*M, { Address, 4096 });
+  auto *Return = M->getFunction("main")->getEntryBlock().getTerminator();
+  IRBuilder<> Builder(Return);
+  Value *Call = Builder.CreateCall(Getter);
+  Value *Offset = Builder.CreateAdd(Call, Builder.getInt64(24));
+  auto Before = dumpToString(*M);
+  auto DFG = DataFlowGraph::fromValue(Offset, {});
+  MockupMemoryOracle MO(M->getDataLayout());
+  auto Values = DFG.materialize(DFG.getEntryNode(), MO);
+  revng_check(Values and Values->size() == 1);
+  revng_check((*Values)[0] == aI64(Address.address() + 24));
+  revng_check(dumpToString(*M) == Before);
+}
+
+BOOST_AUTO_TEST_CASE(TestConstantExpressionCastWidths) {
+  LLVMContext C;
+  auto M = loadModule(C, "ret void");
+  auto *Global = M->getGlobalVariable("rdi", true);
+  auto *Return = M->getFunction("main")->getEntryBlock().getTerminator();
+  IRBuilder<> Builder(Return);
+  Value *Base = Builder.CreatePtrToInt(Global, Builder.getInt64Ty());
+  Value *Offset = Builder.CreateAdd(Base, Builder.getInt64(24));
+  APInt Address(64, 0x100402000);
+  MockupMemoryOracle MO(M->getDataLayout());
+  for (unsigned Width : { 32U, 128U }) {
+    Value *Casted = Builder.CreateZExtOrTrunc(Offset, Builder.getIntNTy(Width));
+    revng_check(cast<ConstantExpr>(Casted)->isCast());
+    auto DFG = DataFlowGraph::fromValue(Casted, {});
+    const DataFlowGraph::Node *Input = nullptr;
+    for (auto *Node : DFG.nodes())
+      if (Node->Value == Base)
+        Input = Node;
+    revng_check(Input != nullptr);
+    auto Result = DFG.bindAndMaterialize(DFG.getEntryNode(),
+                                         Input,
+                                         MO,
+                                         Address);
+    revng_check(Result.has_value());
+    APInt Expected = (Address + 24).zextOrTrunc(Width);
+    revng_check(Result->value() == Expected);
+  }
+}
+
+BOOST_AUTO_TEST_CASE(TestBindingWithPoisonResult) {
+  LLVMContext C;
+  auto M = loadModule(C, R"LLVM(
+    %input = load i64, ptr @rdi
+    %result = udiv i64 42, %input
+    ret void
+  )LLVM");
+  auto *F = M->getFunction("main");
+  auto DFG = DataFlowGraph::fromValue(instructionByName(F, "result"), {});
+  const DataFlowGraph::Node *Input = nullptr;
+  for (auto *Node : DFG.nodes())
+    if (Node->Value == instructionByName(F, "input"))
+      Input = Node;
+  revng_check(Input != nullptr);
+  MockupMemoryOracle MO(M->getDataLayout());
+  revng_check(not DFG.bindAndMaterialize(DFG.getEntryNode(),
+                                         Input,
+                                         MO,
+                                         APInt(64, 0)));
+}
+
+BOOST_AUTO_TEST_CASE(TestBoundedHighBitMask) {
+  checkAdvancedValueInfo(R"LLVM(
+    %x = load i64, ptr @rdi
+    %masked = and i64 %x, -4096
+    %in_range = icmp ule i64 %masked, 20480
+    br i1 %in_range, label %dispatch, label %exit
+  dispatch:
+    store i64 %masked, ptr @pc
+    br label %exit
+  exit:
+    ret void
+  )LLVM",
+                         { { "masked",
+                             { aI64(0),
+                               aI64(4096),
+                               aI64(8192),
+                               aI64(12288),
+                               aI64(16384),
+                               aI64(20480) } } });
+
+  // The range can be small even when the mask is wider than 64 bits.
+  checkAdvancedValueInfo(R"LLVM(
+    %x = load i128, ptr @rdi
+    %masked = and i128 %x, -4096
+    %in_range = icmp ule i128 %masked, 8192
+    br i1 %in_range, label %dispatch, label %exit
+  dispatch:
+    %result = trunc i128 %masked to i64
+    store i64 %result, ptr @pc
+    br label %exit
+  exit:
+    ret void
+  )LLVM",
+                         { { "result", { aI64(0), aI64(4096), aI64(8192) } } });
+}
+
 BOOST_AUTO_TEST_CASE(TestConstant) {
 
   checkAdvancedValueInfo(R"LLVM(
@@ -233,6 +482,121 @@ end:
                                aI64(4),
                                aI64(6),
                                aI64(8) } } });
+}
+
+BOOST_AUTO_TEST_CASE(TestTruncatedBounds) {
+  // A bound on the low bits constrains the zero-extended truncation, but not
+  // the original value: for example, 0x100000002 passes the same check as 2.
+  checkAdvancedValueInfo(R"LLVM(
+  %wide = load i64, ptr @rdi
+  %low = trunc i64 %wide to i32
+  %cmp = icmp ult i32 %low, 6
+  br i1 %cmp, label %smaller, label %end
+
+smaller:
+  %extended = zext i32 %low to i64
+  store i64 %wide, ptr @pc
+  store i64 %extended, ptr @pc
+  br label %end
+
+end:
+  ret void
+)LLVM",
+                         { { "extended",
+                             { aI64(0),
+                               aI64(1),
+                               aI64(2),
+                               aI64(3),
+                               aI64(4),
+                               aI64(5) } } });
+}
+
+BOOST_AUTO_TEST_CASE(TestSwitchRanges) {
+  // Shared case destinations must not turn [10, 15) U [20, 25) into
+  // [10, 25). The checked truncation still does not constrain the wide input.
+  checkAdvancedValueInfo(R"LLVM(
+  %wide = load i64, ptr @rdi
+  %low = trunc i64 %wide to i32
+  switch i32 %low, label %end [
+    i32 24, label %dispatch
+    i32 10, label %dispatch
+    i32 11, label %dispatch
+    i32 12, label %dispatch
+    i32 13, label %dispatch
+    i32 14, label %dispatch
+    i32 20, label %dispatch
+    i32 21, label %dispatch
+    i32 22, label %dispatch
+    i32 23, label %dispatch
+  ]
+dispatch:
+  %extended = zext i32 %low to i64
+  store i64 %wide, ptr @pc
+  store i64 %extended, ptr @pc
+  br label %end
+end:
+  ret void
+)LLVM",
+                         { { "extended",
+                             { aI64(10),
+                               aI64(11),
+                               aI64(12),
+                               aI64(13),
+                               aI64(14),
+                               aI64(20),
+                               aI64(21),
+                               aI64(22),
+                               aI64(23),
+                               aI64(24) } } });
+
+  // Default and an explicit case share a successor. Only cases going to
+  // another successor are excluded; include the unsigned maximum as well.
+  checkAdvancedValueInfo(R"LLVM(
+  %wide = load i64, ptr @rdi
+  %low = trunc i64 %wide to i4
+  switch i4 %low, label %dispatch [
+    i4 1, label %dispatch
+    i4 2, label %end
+    i4 4, label %end
+    i4 14, label %end
+  ]
+dispatch:
+  %extended = zext i4 %low to i64
+  store i64 %extended, ptr @pc
+  br label %end
+end:
+  ret void
+)LLVM",
+                         { { "extended",
+                             { aI64(0),
+                               aI64(1),
+                               aI64(3),
+                               aI64(5),
+                               aI64(6),
+                               aI64(7),
+                               aI64(8),
+                               aI64(9),
+                               aI64(10),
+                               aI64(11),
+                               aI64(12),
+                               aI64(13),
+                               aI64(15) } } });
+
+  // Every edge has the same destination: the switch adds no constraint.
+  checkAdvancedValueInfo(R"LLVM(
+  %wide = load i64, ptr @rdi
+  %low = trunc i64 %wide to i2
+  switch i2 %low, label %dispatch [
+    i2 0, label %dispatch
+    i2 3, label %dispatch
+  ]
+dispatch:
+  %extended = zext i2 %low to i64
+  store i64 %extended, ptr @pc
+  ret void
+)LLVM",
+                         { { "extended",
+                             { aI64(0), aI64(1), aI64(2), aI64(3) } } });
 }
 
 BOOST_AUTO_TEST_CASE(TestPhi) {

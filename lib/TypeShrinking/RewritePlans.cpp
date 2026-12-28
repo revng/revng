@@ -13,6 +13,7 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FormattedStream.h"
+#include "llvm/Transforms/Utils/Local.h"
 
 #include "revng/Support/CommandLine.h"
 #include "revng/Support/Debug.h"
@@ -55,7 +56,7 @@ static unsigned roundWidth(unsigned Required, unsigned Original) {
 }
 
 RewritePlan RewritePlan::create(Instruction &I,
-                                unsigned Demand,
+                                const APInt &Demand,
                                 const SCCPValueRanges &Ranges) {
   // Comparisons preserve the operands' values, rather than their low bits.
   if (auto *Compare = dyn_cast<ICmpInst>(&I)) {
@@ -109,20 +110,21 @@ RewritePlan RewritePlan::create(Instruction &I,
 
   // Keep the cheaper zero/sign representation of the demanded result bits.
   ConstantRange Bounds = Ranges.range(&I);
-  unsigned U = roundWidth(min(Demand, Bounds.getActiveBits()), W);
-  unsigned S = roundWidth(min(Demand, Bounds.getMinSignedBits()), W);
-  unsigned ResultWidth = min(U, S);
-  bool SignExtend = S < U;
+  unsigned U = roundWidth(min(Demand.getActiveBits(), Bounds.getActiveBits()),
+                          W);
+  unsigned S = roundWidth(min(Demand.getActiveBits(),
+                              Bounds.getMinSignedBits()),
+                          W);
+  // Extending a narrow result introduces a dependency on its sign bit.
+  // Only use it when demand already keeps that bit alive in the producers.
+  // Otherwise sparse high-bit demands could be rebuilt from a discarded bit.
+  bool SignExtend = S < U and Demand[S - 1];
+  unsigned ResultWidth = SignExtend ? S : U;
 
-  // Extending the result back reproduces the original value when its bounds,
-  // rather than only its demand, fit the result.
-  unsigned ValueWidth = SignExtend ? Bounds.getMinSignedBits() :
-                                     Bounds.getActiveBits();
   IntegerRewrite P{ ResultWidth,
                     ResultWidth,
-                    SignExtend ? ExtensionKind::Sign : ExtensionKind::Zero,
-                    ValueWidth <= ResultWidth };
-  unsigned Required = min(Demand, P.ResultWidth);
+                    SignExtend ? ExtensionKind::Sign : ExtensionKind::Zero };
+  unsigned Required = min(Demand.getActiveBits(), P.ResultWidth);
 
   // Shift execution must retain the source bits and exceed every shift amount.
   if (I.isShift()) {
@@ -134,15 +136,25 @@ RewritePlan RewritePlan::create(Instruction &I,
     } else {
       unsigned Input = Required;
       if (I.getOpcode() != Instruction::Shl) {
-        // Right shifts pull in high bits, capped by the exact input width.
+        // Right shifts pull in high bits. A narrower ashr fills from a
+        // different sign bit; only a contiguous low demand guarantees that
+        // producers preserved that bit. A sparse demand can leave it dead.
         ConstantRange InputBounds = Ranges.range(I.getOperand(0));
-        unsigned Exact = I.getOpcode() == Instruction::LShr ?
-                           InputBounds.getActiveBits() :
-                           InputBounds.getMinSignedBits();
+        unsigned Exact = W;
+        if (I.getOpcode() == Instruction::LShr)
+          Exact = InputBounds.getActiveBits();
+        else if (Demand.isMask())
+          Exact = InputBounds.getMinSignedBits();
         Input = min(Required + Maximum, Exact);
       }
       unsigned Execution = max({ P.ResultWidth, Input, Maximum + 1 });
       P.ComputationWidth = roundWidth(Execution, W);
+    }
+    if (I.getOpcode() == Instruction::Shl) {
+      // Preserve the entire required low-bit prefix, not just LLVM's sparse
+      // demanded mask. A minimum shift of K makes its low K bits zero.
+      unsigned Minimum = Amounts.getUnsignedMin().getLimitedValue(Required);
+      P.ShiftInputWidth = roundWidth(Required - Minimum, P.ComputationWidth);
     }
   } else if (isDivision(I.getOpcode())) {
     // Division and remainder need exact operands even for a partial result.
@@ -177,13 +189,23 @@ void RewritePlans::insert(Instruction &I, const RewritePlan &Plan) {
   revng_assert(Inserted);
 
   NarrowsAnything |= Plan.getResultWidth() < width(&I);
+  if (I.getOpcode() == Instruction::Shl) {
+    const auto &Integer = *Plan.getIntegerRewrite();
+    NarrowsAnything |= Integer.ShiftInputWidth < Integer.ComputationWidth;
+  }
   if (auto *Compare = Plan.getComparisonRewrite())
     NarrowsAnything |= Compare->OperandWidth < width(I.getOperand(0));
 }
 
 bool RewritePlans::apply() {
-  if (not NarrowsAnything)
+  if (not NarrowsAnything and Discarded.empty())
     return false;
+
+  for (Instruction *I : FlagsToDrop)
+    I->dropPoisonGeneratingFlags();
+  eraseDiscarded();
+  if (not NarrowsAnything)
+    return true;
 
   // First, build a replacement for each planned instruction, right before it:
   // the same operation, performed at the widths its plan selects, on operands
@@ -211,6 +233,24 @@ bool RewritePlans::apply() {
   return true;
 }
 
+void RewritePlans::eraseDiscarded() {
+  // Salvage users before replacing their operands, as BDCE does. Non-integer
+  // dead values have only dead users, possibly in unreachable blocks; replace
+  // those uses with poison so cleanup need not visit the unreachable blocks.
+  // Replacing uses also breaks cycles before each instruction is erased.
+  for (Instruction *I : reverse(Discarded)) {
+    salvageDebugInfo(*I);
+    Type *T = I->getType();
+    if (not I->use_empty()) {
+      Constant *Replacement = T->isIntOrIntVectorTy() ?
+                                Constant::getNullValue(T) :
+                                PoisonValue::get(T);
+      I->replaceAllUsesWith(Replacement);
+    }
+    I->eraseFromParent();
+  }
+}
+
 Value *RewritePlans::rebuild(Instruction &I, const RewritePlan &Plan) {
   revng::IRBuilder Builder(&I, I.getDebugLoc());
   unsigned ResultWidth = Plan.getResultWidth();
@@ -234,8 +274,24 @@ Value *RewritePlans::rebuild(Instruction &I, const RewritePlan &Plan) {
     Value *Operand = adapt(Builder, Cast->getOperand(0), Width);
     Result = Builder.CreateIntCast(Operand, ResultType, isa<SExtInst>(Cast));
   } else {
-    unsigned Width = Plan.getIntegerRewrite()->ComputationWidth;
-    Value *LHS = adapt(Builder, I.getOperand(0), Width);
+    const auto &Integer = *Plan.getIntegerRewrite();
+    unsigned Width = Integer.ComputationWidth;
+    Value *Input = I.getOperand(0);
+    unsigned InputWidth = width(Input);
+    if (auto *InputInstruction = dyn_cast<Instruction>(Input))
+      if (const RewritePlan *InputPlan = find(InputInstruction))
+        InputWidth = InputPlan->getResultWidth();
+
+    Value *LHS = nullptr;
+    if (I.getOpcode() == Instruction::Shl
+        and InputWidth > Integer.ShiftInputWidth) {
+      LHS = adapt(Builder, Input, Integer.ShiftInputWidth);
+      LHS = Builder.CreateZExt(LHS, Builder.getIntNTy(Width));
+    } else {
+      // Already narrow inputs can extend directly, without an intermediate
+      // extension to ShiftInputWidth (which would obscure their type).
+      LHS = adapt(Builder, Input, Width);
+    }
     Value *RHS = adapt(Builder, I.getOperand(1), Width);
     // Fresh operations do not inherit nowrap/exact flags, which narrowing
     // can invalidate even when the original operation had those flags.
@@ -281,12 +337,6 @@ void RewritePlans::replaceUses() {
         revng::IRBuilder Builder(User, Location);
         Operand.set(adapt(Builder, Original, Width));
       }
-
-      // Demand analysis ignores flags, make sure we don't have them, unless
-      // the replacement reproduces the whole original value.
-      bool IsInteger = User->getType()->isIntegerTy();
-      bool HasFlags = IsInteger and User->hasPoisonGeneratingFlags();
-      revng_assert(Plan.isLossless() or not HasFlags);
     }
   }
 }
@@ -355,6 +405,8 @@ public:
       Stream << "  ; Result width: " << Integer->ResultWidth << "\n";
       Stream << "  ; Computation width: " << Integer->ComputationWidth << "\n";
       Stream << "  ; Result extension: " << Extension << "\n";
+      if (I->getOpcode() == Instruction::Shl)
+        Stream << "  ; Shift input width: " << Integer->ShiftInputWidth << "\n";
     } else {
       const auto &Compare = *Plan->getComparisonRewrite();
       Stream << "  ; Operand width: " << Compare.OperandWidth << "\n";

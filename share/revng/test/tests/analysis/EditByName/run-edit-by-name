@@ -78,6 +78,13 @@ analyze() {
 mkdir -p "$PROJECT"
 revng -C "$PROJECT" project init --overwrite "$BINARY"
 
+# Keep the accumulator and its local variables live by declaring the fixture's
+# return value and arguments directly in the model.
+FIXTURES="$(dirname "${BASH_SOURCE[0]}")"
+revng model override-by-name "$PROJECT/revng.yml" \
+  "$FIXTURES/irreducible.override.yml" -o "$PROJECT/model-tmp.yml"
+mv "$PROJECT/model-tmp.yml" "$PROJECT/revng.yml"
+
 # One edit of each kind that lands, followed by one of each kind that is
 # dropped. The two are run together so that the dropped ones are shown not to
 # disturb the others.

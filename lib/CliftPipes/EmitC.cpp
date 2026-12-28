@@ -34,9 +34,8 @@ void EmitC::runOnFunction(const model::Function &Function) {
   revng_assert(verifyCSemantics(Module).succeeded());
   FunctionOp MLIRFunction = getUniqueIsolatedFunction(Module, Function.Entry());
 
-  // TODO: once we emit any type definitions, in the decompiled code, we should
-  //       carry a `TypeEmitterConfiguration` set from `Options` from here
-  //       all the way to wherever the TypeDefinitionEmitter is constructed.
+  // Function bodies must preserve the C layout of their stack frames, including
+  // when the frame definition is inlined in editable mode.
   TypeEmitterConfiguration TEConfiguration = {
     .TypeToOmit = {},
     .EmitMaximumEnumValue = false,
@@ -47,7 +46,6 @@ void EmitC::runOnFunction(const model::Function &Function) {
   switch (Configuration.Mode) {
   case EmissionMode::Editable:
     TEConfiguration.EmitMaximumEnumValue = true;
-    TEConfiguration.ExplicitPadding = false;
     TEConfiguration.InlineStackFrameType = true;
     break;
 
